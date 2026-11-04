@@ -166,7 +166,7 @@ func (s *Server) planRename(doc *document, pos Position) (*renamePlan, error) {
 	}
 	lines := newLineIndex(doc.Text)
 	d, v := renameDocAt(doc, pos.Line)
-	if d.body == nil || d.version == "ytt/v1" {
+	if d.body == nil || d.version == yttSchemaVersion {
 		return nil, nil //nolint:nilnil // nothing to rename
 	}
 	sym, ok := renameTarget(doc, lines, d, pos)
