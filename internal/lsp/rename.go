@@ -181,7 +181,7 @@ func (s *Server) planRename(doc *document, pos Position) (*renamePlan, error) {
 	if err := s.yttRefusal(uriToPath(doc.URI), root, name); err != nil {
 		return nil, err
 	}
-	if d.version == "config/v1" {
+	if d.version == configSchemaVersion {
 		return nil, fmt.Errorf("cannot rename %s.%s: the names of a configuration file can be used by every scenario", root, name)
 	}
 	if s.rootURI == "" {
