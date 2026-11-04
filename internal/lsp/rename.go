@@ -515,7 +515,7 @@ func (s *Server) inIncludeRoot(path string) bool {
 // directIncluders returns the YAML files of the workspace that include the
 // file at path, sorted, and whether the walk of the workspace read all of it.
 func (s *Server) directIncluders(path string) ([]string, bool) {
-	edges, complete := s.includeEdges()
+	edges, complete := s.includeEdges(path)
 	var found []string
 	for _, includer := range invertEdges(edges)[path] {
 		if includer != path && !slices.Contains(found, includer) {

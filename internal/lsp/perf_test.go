@@ -145,6 +145,7 @@ func perfServer(root string) *Server {
 		logger:  log.New(io.Discard, "", 0),
 		docs:    newDocumentStore(),
 		rootURI: pathToURI(root),
+		folders: []string{pathToURI(root)},
 	}
 }
 
@@ -264,7 +265,10 @@ func positionOp(tb testing.TB, srv *Server, method string, uris, texts []string,
 // that include a file (often on an open).
 func includeWalkOp(srv *Server, root string) operation {
 	return func() {
-		srv.includeIndex = srv.buildIncludeIndex(root)
+		if srv.includeIndexes == nil {
+			srv.includeIndexes = map[string]*includeIndex{}
+		}
+		srv.includeIndexes[root] = srv.buildIncludeIndex(root)
 	}
 }
 

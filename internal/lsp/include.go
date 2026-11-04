@@ -106,7 +106,7 @@ func (s *Server) buildIncludeIndex(rootPath string) *includeIndex {
 			}
 			return nil
 		}
-		if ext := filepath.Ext(p); ext != ".yaml" && ext != ".yml" {
+		if ext := filepath.Ext(p); ext != extYAML && ext != extYML {
 			return nil
 		}
 		data, ok := readScannedFile(p)
@@ -174,22 +174,26 @@ func includeValues(parsed *yamlutil.Document) []string {
 	return out
 }
 
-// includeEdges returns the includes of the workspace as includer path ->
-// included paths, and whether the walk read all of a workspace. Open buffers
+// includeEdges returns the includes of the workspace folder whose index
+// covers path (see includeRootOf) as includer path -> included paths, and
+// whether the walk read all of the folder. Open buffers
 // win over the files on disk; a buffer closed since the last call gives the
 // file on disk back its say, unsaved edits dropped.
-func (s *Server) includeEdges() (map[string][]string, bool) {
-	rootPath := uriToPath(s.rootURI)
+func (s *Server) includeEdges(path string) (map[string][]string, bool) {
+	rootPath := s.includeRootOf(path)
 	if rootPath == "" {
 		return nil, false
 	}
-	rootPath = filepath.Clean(rootPath)
 	s.includeIndexMu.Lock()
 	defer s.includeIndexMu.Unlock()
-	if s.includeIndex == nil || s.includeIndex.root != rootPath {
-		s.includeIndex = s.buildIncludeIndex(rootPath)
+	idx := s.includeIndexes[rootPath]
+	if idx == nil {
+		idx = s.buildIncludeIndex(rootPath)
+		if s.includeIndexes == nil {
+			s.includeIndexes = map[string]*includeIndex{}
+		}
+		s.includeIndexes[rootPath] = idx
 	}
-	idx := s.includeIndex
 	open := map[string]bool{}
 	for _, uri := range s.docs.URIs() {
 		if p := uriToPath(uri); strings.HasPrefix(p, rootPath+string(filepath.Separator)) {
@@ -215,11 +219,15 @@ func (s *Server) includeEdges() (map[string][]string, bool) {
 func (s *Server) takeDroppedIncludes() []string {
 	s.includeIndexMu.Lock()
 	defer s.includeIndexMu.Unlock()
-	if s.includeIndex == nil {
-		return nil
+	var dropped []string
+	for _, idx := range s.includeIndexes {
+		for p := range idx.dropped {
+			if !slices.Contains(dropped, p) {
+				dropped = append(dropped, p)
+			}
+		}
+		clear(idx.dropped)
 	}
-	dropped := slices.Collect(maps.Keys(s.includeIndex.dropped))
-	clear(s.includeIndex.dropped)
 	return dropped
 }
 
@@ -263,7 +271,7 @@ func (s *Server) includerNames(path string) (templateDefinitions, bool) {
 	if path == "" {
 		return defs, true
 	}
-	edges, complete := s.includeEdges()
+	edges, complete := s.includeEdges(path)
 	for _, includer := range reachable(invertEdges(edges), path) {
 		names, ok := s.scenarioNames(includer, true)
 		defs.merge(names)
@@ -273,27 +281,28 @@ func (s *Server) includerNames(path string) (templateDefinitions, bool) {
 }
 
 // publishDependentDiagnostics publishes the diagnostics of the other open
-// documents that can use the names of uri again: all of them for
-// scenarigo.yaml, otherwise the scenarios it includes and those that include
-// it, and those it included until this change. Without a workspace a scenario
-// has none: the includes are not indexed.
+// documents that can use the names of uri again: those of its workspace folder
+// for scenarigo.yaml, otherwise the scenarios it includes and those that
+// include it, and those it included until this change. Without a workspace a
+// scenario has none: the includes are not indexed.
 func (s *Server) publishDependentDiagnostics(uri string) {
 	open := s.docs.URIs()
 	if len(open) == 0 || (len(open) == 1 && open[0] == uri) {
 		return
 	}
 	path := uriToPath(uri)
-	rootPath := uriToPath(s.rootURI)
-	isConfig := rootPath != "" && path == filepath.Join(rootPath, "scenarigo.yaml")
+	folder := s.folderOf(uri)
+	isConfig := folder != "" && path == filepath.Join(uriToPath(folder), "scenarigo.yaml")
 	related := map[string]bool{}
 	if !isConfig {
-		edges, _ := s.includeEdges()
+		edges, _ := s.includeEdges(path)
 		for _, p := range slices.Concat(reachable(edges, path), reachable(invertEdges(edges), path), s.takeDroppedIncludes()) {
 			related[p] = true
 		}
 	}
 	for _, other := range open {
-		if other != uri && (isConfig || related[uriToPath(other)]) {
+		if other != uri && ((isConfig && s.folderOf(other) == folder) || related[uriToPath(other)]) {
+			s.useFolderOf(other)
 			s.publishDiagnostics(other)
 		}
 	}
