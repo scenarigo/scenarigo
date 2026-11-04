@@ -93,13 +93,21 @@ func (d templateDefinitions) merge(o templateDefinitions) {
 }
 
 func (s *Server) templateDiagnostics(doc *document) []Diagnostic {
+	var diags []Diagnostic
+	s.walkTemplates(doc, &diags, nil)
+	return diags
+}
+
+// walkTemplates checks the template expressions of doc in evaluation order,
+// appending the diagnostics to diags and calling onPath, when set, with every
+// name path it finds.
+func (s *Server) walkTemplates(doc *document, diags *[]Diagnostic, onPath func(path []*tmplast.Ident, m valueMap)) {
 	if doc.Parsed == nil || doc.Parsed.File == nil || doc.Parsed.Text != doc.Text {
 		// The positions of a cached AST do not match the edited text.
-		return nil
+		return
 	}
-	var diags []Diagnostic
 	docPath := uriToPath(doc.URI)
-	c := &templateChecker{text: doc.Text, lines: newLineIndex(doc.Text), diags: &diags, walked: map[ast.Node]bool{}}
+	c := &templateChecker{text: doc.Text, lines: newLineIndex(doc.Text), diags: diags, walked: map[ast.Node]bool{}, onPath: onPath}
 	var includers *includerScope
 	c.includers = func() includerScope {
 		if includers == nil {
@@ -134,7 +142,6 @@ func (s *Server) templateDiagnostics(doc *document) []Diagnostic {
 			s.checkScenario(c, body, config, docPath)
 		}
 	}
-	return diags
 }
 
 // checkScenario checks a scenario document in the order scenarigo evaluates
@@ -269,6 +276,9 @@ type templateChecker struct {
 	bound templateDefinitions
 	// included holds the names of the scenarios included so far, by path.
 	included map[string]includedScenario
+	// onPath, when set, is called with every name path found, such as
+	// [vars user] for vars.user.name.
+	onPath func(path []*tmplast.Ident, m valueMap)
 }
 
 // includerScope holds the names of the scenarios that include a file.
@@ -540,6 +550,9 @@ func (c *templateChecker) checkPath(expr tmplast.Expr, m valueMap, optional bool
 	if len(path) == 0 {
 		return
 	}
+	if c.onPath != nil {
+		c.onPath(path, m)
+	}
 	root := path[0]
 	if root.Name != templateActualValue && !slices.Contains(templateContextRoots, root.Name) && !slices.Contains(templateBuiltins, root.Name) {
 		if !optional {
@@ -547,11 +560,14 @@ func (c *templateChecker) checkPath(expr tmplast.Expr, m valueMap, optional bool
 		}
 		return
 	}
-	if len(path) < 2 {
-		return
+	if len(path) >= 2 {
+		c.checkName(root.Name, path[1], m, optional)
 	}
-	name := path[1]
-	switch root.Name {
+}
+
+// checkName checks the name that follows a root, such as user in vars.user.
+func (c *templateChecker) checkName(root string, name *tmplast.Ident, m valueMap, optional bool) {
+	switch root {
 	case "assert":
 		if !optional && !slices.ContainsFunc(assertCandidates(), func(a templateCandidate) bool { return a.name == name.Name }) {
 			c.report(m, name, DiagnosticSeverityWarning, fmt.Sprintf("unknown assertion %q", "assert."+name.Name))
@@ -565,8 +581,8 @@ func (c *templateChecker) checkPath(expr tmplast.Expr, m valueMap, optional bool
 			c.report(m, name, DiagnosticSeverityInformation, fmt.Sprintf("plugin %q is not declared in this scenario or a scenario that includes it (a plugin setup may define it)", name.Name))
 		}
 	case nsVars, nsSecrets:
-		if !optional && !c.unresolved && !c.defined(root.Name, name.Name) {
-			c.report(m, name, DiagnosticSeverityInformation, fmt.Sprintf("%s.%s is not defined before this point (a plugin setup may define it)", root.Name, name.Name))
+		if !optional && !c.unresolved && !c.defined(root, name.Name) {
+			c.report(m, name, DiagnosticSeverityInformation, fmt.Sprintf("%s.%s is not defined before this point (a plugin setup may define it)", root, name.Name))
 		}
 	}
 }
