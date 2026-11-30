@@ -834,3 +834,450 @@ operation: rename
 newName: host
 expect:
   renameEdits: ["9:2-6", "14:19-23"]
+---
+name: "ytt default files of scenarigo.yaml stop the rename"
+files:
+  scenarigo.yaml: |
+    schemaVersion: config/v1
+    input:
+      yaml:
+        ytt:
+          enabled: true
+          defaultFiles:
+            - overlay.yaml
+  overlay.yaml: |
+    #@ load("@ytt:overlay", "overlay")
+    #@overlay/match by=overlay.all, expects="1+"
+    ---
+    vars:
+      #@overlay/match missing_ok=True
+      user: from-overlay
+document: |
+  schemaVersion: scenario/v1
+  vars:
+    user: a
+  steps:
+    - protocol: http
+      request:
+        method: GET
+        url: 'http://x/{{vars.us$0er}}'
+operation: rename
+newName: account
+expect:
+  renameError: "enables ytt"
+---
+name: "a ytt/v1 document that lists the file with an overlay stops the rename"
+files:
+  scenarigo.yaml: |
+    schemaVersion: config/v1
+    input:
+      excludes:
+        - \.ytt\.yaml$
+      yaml:
+        ytt:
+          enabled: true
+  gen.yaml: |
+    schemaVersion: ytt/v1
+    files:
+      - test.yaml
+      - overlay.ytt.yaml
+  overlay.ytt.yaml: |
+    #@ load("@ytt:overlay", "overlay")
+    #@overlay/match by=overlay.all, expects="1+"
+    ---
+    vars:
+      #@overlay/match missing_ok=True
+      user: from-overlay
+document: |
+  schemaVersion: scenario/v1
+  vars:
+    user: a
+  steps:
+    - protocol: http
+      request:
+        method: GET
+        url: 'http://x/{{vars.us$0er}}'
+operation: rename
+newName: account
+expect:
+  renameError: "enables ytt"
+---
+name: "a scenarigo.yaml that does not parse and mentions ytt stops the rename"
+files:
+  scenarigo.yaml: |
+    schemaVersion: config/v1
+    input:
+      yaml:
+        ytt: {enabled: true
+document: |
+  schemaVersion: scenario/v1
+  vars:
+    us$0er: a
+  steps:
+    - protocol: http
+      request:
+        method: GET
+        url: '{{vars.user}}'
+operation: rename
+newName: account
+expect:
+  renameError: "mentions ytt and the server cannot read whether it enables it"
+---
+name: "a scenarigo.yaml that does not parse and spells ytt with an escape stops the rename"
+files:
+  scenarigo.yaml: |
+    schemaVersion: config/v1
+    input:
+      yaml:
+        "\x79tt": {enabled: true
+document: |
+  schemaVersion: scenario/v1
+  vars:
+    us$0er: a
+  steps:
+    - protocol: http
+      request:
+        method: GET
+        url: '{{vars.user}}'
+operation: rename
+newName: account
+expect:
+  renameError: "mentions ytt and the server cannot read whether it enables it"
+---
+name: "a scenarigo.yaml that does not parse without ytt does not stop the rename"
+files:
+  scenarigo.yaml: |
+    schemaVersion: config/v1
+    input:
+      excludes: [a
+document: |
+  schemaVersion: scenario/v1
+  vars:
+    us$0er: a
+  steps:
+    - protocol: http
+      request:
+        method: GET
+        url: '{{vars.user}}'
+operation: rename
+newName: account
+expect:
+  renameEdits: ["2:2-6", "7:19-23"]
+---
+name: "ytt enabled: False does not stop the rename"
+files:
+  scenarigo.yaml: |
+    schemaVersion: config/v1
+    input:
+      yaml:
+        ytt:
+          enabled: False
+          defaultFiles:
+            - overlay.yaml
+document: |
+  schemaVersion: scenario/v1
+  vars:
+    us$0er: a
+  steps:
+    - protocol: http
+      request:
+        method: GET
+        url: '{{vars.user}}'
+operation: rename
+newName: account
+expect:
+  renameEdits: ["2:2-6", "7:19-23"]
+---
+name: "default files of a disabled ytt do not stop the rename"
+files:
+  scenarigo.yaml: |
+    schemaVersion: config/v1
+    input:
+      yaml:
+        ytt:
+          enabled: false
+          defaultFiles:
+            - overlay.yaml
+document: |
+  schemaVersion: scenario/v1
+  vars:
+    us$0er: a
+  steps:
+    - protocol: http
+      request:
+        method: GET
+        url: '{{vars.user}}'
+operation: rename
+newName: account
+expect:
+  renameEdits: ["2:2-6", "7:19-23"]
+---
+name: "default files of a ytt without enabled do not stop the rename"
+files:
+  scenarigo.yaml: |
+    schemaVersion: config/v1
+    input:
+      yaml:
+        ytt:
+          defaultFiles:
+            - overlay.yaml
+document: |
+  schemaVersion: scenario/v1
+  vars:
+    us$0er: a
+  steps:
+    - protocol: http
+      request:
+        method: GET
+        url: '{{vars.user}}'
+operation: rename
+newName: account
+expect:
+  renameEdits: ["2:2-6", "7:19-23"]
+---
+name: "ytt enabled through a complex key stops the rename"
+files:
+  scenarigo.yaml: |
+    schemaVersion: config/v1
+    input:
+      yaml:
+        ytt:
+          ? enabled
+          : true
+document: |
+  schemaVersion: scenario/v1
+  vars:
+    us$0er: a
+  steps:
+    - protocol: http
+      request:
+        method: GET
+        url: '{{vars.user}}'
+operation: rename
+newName: account
+expect:
+  renameError: "enables ytt"
+---
+name: "ytt enabled through a tagged merge key stops the rename"
+files:
+  scenarigo.yaml: |
+    schemaVersion: config/v1
+    vars:
+      on: &on
+        enabled: true
+    input:
+      yaml:
+        ytt:
+          !!merge <<: *on
+document: |
+  schemaVersion: scenario/v1
+  vars:
+    us$0er: a
+  steps:
+    - protocol: http
+      request:
+        method: GET
+        url: '{{vars.user}}'
+operation: rename
+newName: account
+expect:
+  renameError: "enables ytt"
+---
+name: "a scenarigo.yaml that go-yaml panics on does not stop the rename"
+files:
+  scenarigo.yaml: |
+    %TAG !! tag:example.com,2000:
+    ---
+    schemaVersion: !!str
+document: |
+  schemaVersion: scenario/v1
+  vars:
+    us$0er: a
+  steps:
+    - protocol: http
+      request:
+        method: GET
+        url: '{{vars.user}}'
+operation: rename
+newName: account
+expect:
+  renameEdits: ["2:2-6", "7:19-23"]
+---
+name: "ytt enabled next to nested aliases in scenarigo.yaml stops the rename"
+files:
+  scenarigo.yaml: |
+    schemaVersion: config/v1
+    vars:
+      l0: &l0 [a, b]
+      l1: &l1 [*l0, *l0]
+      l2: &l2 [*l1, *l1]
+      l3: &l3 [*l2, *l2]
+      l4: &l4 [*l3, *l3]
+      l5: &l5 [*l4, *l4]
+      l6: &l6 [*l5, *l5]
+      l7: &l7 [*l6, *l6]
+      l8: &l8 [*l7, *l7]
+      l9: &l9 [*l8, *l8]
+      l10: &l10 [*l9, *l9]
+      l11: &l11 [*l10, *l10]
+      l12: &l12 [*l11, *l11]
+      l13: &l13 [*l12, *l12]
+      l14: &l14 [*l13, *l13]
+      l15: &l15 [*l14, *l14]
+      l16: &l16 [*l15, *l15]
+      l17: &l17 [*l16, *l16]
+      l18: &l18 [*l17, *l17]
+      l19: &l19 [*l18, *l18]
+      l20: &l20 [*l19, *l19]
+      l21: &l21 [*l20, *l20]
+      l22: &l22 [*l21, *l21]
+      l23: &l23 [*l22, *l22]
+      l24: &l24 [*l23, *l23]
+      l25: &l25 [*l24, *l24]
+      l26: &l26 [*l25, *l25]
+      l27: &l27 [*l26, *l26]
+      l28: &l28 [*l27, *l27]
+      l29: &l29 [*l28, *l28]
+      l30: &l30 [*l29, *l29]
+      l31: &l31 [*l30, *l30]
+      l32: &l32 [*l31, *l31]
+      l33: &l33 [*l32, *l32]
+      l34: &l34 [*l33, *l33]
+      l35: &l35 [*l34, *l34]
+      l36: &l36 [*l35, *l35]
+      l37: &l37 [*l36, *l36]
+      l38: &l38 [*l37, *l37]
+      l39: &l39 [*l38, *l38]
+      l40: &l40 [*l39, *l39]
+    protocols:
+      http:
+        a: *l40
+    input:
+      yaml:
+        ytt:
+          enabled: true
+document: |
+  schemaVersion: scenario/v1
+  vars:
+    us$0er: a
+  steps:
+    - protocol: http
+      request:
+        method: GET
+        url: '{{vars.user}}'
+operation: rename
+newName: account
+expect:
+  renameError: "enables ytt"
+---
+name: "ytt enabled next to merge keys under merge keys in scenarigo.yaml stops the rename"
+files:
+  scenarigo.yaml: |
+    schemaVersion: config/v1
+    vars:
+      l0: &l0 {a: 1}
+      l1: &l1 {<<: *l0, s1: {<<: *l0}}
+      l2: &l2 {<<: *l1, s2: {<<: *l1}}
+      l3: &l3 {<<: *l2, s3: {<<: *l2}}
+      l4: &l4 {<<: *l3, s4: {<<: *l3}}
+      l5: &l5 {<<: *l4, s5: {<<: *l4}}
+      l6: &l6 {<<: *l5, s6: {<<: *l5}}
+      l7: &l7 {<<: *l6, s7: {<<: *l6}}
+      l8: &l8 {<<: *l7, s8: {<<: *l7}}
+      l9: &l9 {<<: *l8, s9: {<<: *l8}}
+      l10: &l10 {<<: *l9, s10: {<<: *l9}}
+      l11: &l11 {<<: *l10, s11: {<<: *l10}}
+      l12: &l12 {<<: *l11, s12: {<<: *l11}}
+      l13: &l13 {<<: *l12, s13: {<<: *l12}}
+      l14: &l14 {<<: *l13, s14: {<<: *l13}}
+      l15: &l15 {<<: *l14, s15: {<<: *l14}}
+      l16: &l16 {<<: *l15, s16: {<<: *l15}}
+      l17: &l17 {<<: *l16, s17: {<<: *l16}}
+      l18: &l18 {<<: *l17, s18: {<<: *l17}}
+      l19: &l19 {<<: *l18, s19: {<<: *l18}}
+      l20: &l20 {<<: *l19, s20: {<<: *l19}}
+      l21: &l21 {<<: *l20, s21: {<<: *l20}}
+      l22: &l22 {<<: *l21, s22: {<<: *l21}}
+      l23: &l23 {<<: *l22, s23: {<<: *l22}}
+      l24: &l24 {<<: *l23, s24: {<<: *l23}}
+      l25: &l25 {<<: *l24, s25: {<<: *l24}}
+      l26: &l26 {<<: *l25, s26: {<<: *l25}}
+      l27: &l27 {<<: *l26, s27: {<<: *l26}}
+      l28: &l28 {<<: *l27, s28: {<<: *l27}}
+      l29: &l29 {<<: *l28, s29: {<<: *l28}}
+      l30: &l30 {<<: *l29, s30: {<<: *l29}}
+      l31: &l31 {<<: *l30, s31: {<<: *l30}}
+      l32: &l32 {<<: *l31, s32: {<<: *l31}}
+      l33: &l33 {<<: *l32, s33: {<<: *l32}}
+      l34: &l34 {<<: *l33, s34: {<<: *l33}}
+      l35: &l35 {<<: *l34, s35: {<<: *l34}}
+      l36: &l36 {<<: *l35, s36: {<<: *l35}}
+      l37: &l37 {<<: *l36, s37: {<<: *l36}}
+      l38: &l38 {<<: *l37, s38: {<<: *l37}}
+      l39: &l39 {<<: *l38, s39: {<<: *l38}}
+      l40: &l40 {<<: *l39, s40: {<<: *l39}}
+    input:
+      yaml:
+        ytt:
+          enabled: true
+document: |
+  schemaVersion: scenario/v1
+  vars:
+    us$0er: a
+  steps:
+    - protocol: http
+      request:
+        method: GET
+        url: '{{vars.user}}'
+operation: rename
+newName: account
+expect:
+  renameError: "enables ytt"
+---
+name: "ytt disabled in a scenarigo.yaml the loader rejects for another reason does not stop the rename"
+files:
+  scenarigo.yaml: |
+    schemaVersion: config/v1
+    scenarios: [missing]
+    outptu: {}
+    input:
+      yaml:
+        ytt:
+          enabled: false
+document: |
+  schemaVersion: scenario/v1
+  vars:
+    us$0er: a
+  steps:
+    - protocol: http
+      request:
+        method: GET
+        url: '{{vars.user}}'
+operation: rename
+newName: account
+expect:
+  renameEdits: ["2:2-6", "7:19-23"]
+---
+name: "ytt enabled in a scenarigo.yaml the loader rejects for another reason stops the rename"
+files:
+  scenarigo.yaml: |
+    schemaVersion: config/v1
+    scenarios: [missing]
+    outptu: {}
+    input:
+      yaml:
+        ytt:
+          enabled: true
+document: |
+  schemaVersion: scenario/v1
+  vars:
+    us$0er: a
+  steps:
+    - protocol: http
+      request:
+        method: GET
+        url: '{{vars.user}}'
+operation: rename
+newName: account
+expect:
+  renameError: "enables ytt"
