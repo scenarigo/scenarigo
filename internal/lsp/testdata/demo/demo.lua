@@ -1,19 +1,43 @@
 -- scenarigo LSP Feature Demo
 --
--- Usage:
+-- Usage, from the repository root:
+--   make build
 --   cd internal/lsp/testdata/demo
+--   ../../../../.bin/scenarigo plugin build
 --   nvim --clean -u NONE -S demo.lua
+--
+-- The plugin build writes gen/myplugin.so, which the demo completes as the
+-- path of the plugin in step 3.
 --
 -- Builds a scenario file from scratch using LSP features,
 -- then demonstrates hover, definition jump, and diagnostics.
 
--- Find the scenarigo binary.
 local root = vim.fn.fnamemodify(vim.fn.resolve(debug.getinfo(1, "S").source:sub(2)), ":h")
 local repo_root = vim.fn.fnamemodify(root, ":h:h:h:h")
 local binary = repo_root .. "/.bin/scenarigo"
+local usage = "From the repository root:\n"
+  .. "  make build\n"
+  .. "  cd internal/lsp/testdata/demo\n"
+  .. "  ../../../../.bin/scenarigo plugin build\n"
+  .. "  nvim --clean -u NONE -S demo.lua"
+
+-- stop ends the demo before its first step. Headless, it exits with an
+-- error instead of leaving nvim waiting.
+local function stop(msg)
+  msg = msg .. "\n" .. usage
+  if not vim.api.nvim_list_uis()[1] then
+    io.stderr:write(msg .. "\n")
+    vim.cmd("cquit 1")
+  end
+  vim.notify(msg, vim.log.levels.ERROR)
+end
 
 if vim.fn.executable(binary) ~= 1 then
-  vim.notify("Binary not found: " .. binary .. "\nRun 'make build' first.", vim.log.levels.ERROR)
+  stop("Binary not found: " .. binary)
+  return
+end
+if vim.fn.filereadable(root .. "/gen/myplugin.so") ~= 1 then
+  stop("Plugin not found: " .. root .. "/gen/myplugin.so")
   return
 end
 
