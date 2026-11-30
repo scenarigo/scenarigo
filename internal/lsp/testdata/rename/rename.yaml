@@ -446,3 +446,70 @@ operation: rename
 newName: SECRET
 expect:
   renameEdits: []
+---
+name: "rename a variable of a step whose vars key has a comment"
+document: |
+  schemaVersion: scenario/v1
+  vars:
+    user: a
+  steps:
+    - protocol: http
+      vars: # step vars
+        user: b
+      request:
+        method: GET
+        url: '{{vars.us$0er}}'
+operation: rename
+newName: account
+expect:
+  renameEdits: ["2:2-6", "6:6-10", "9:19-23"]
+---
+name: "rename a variable under a quoted vars key"
+document: |
+  schemaVersion: scenario/v1
+  "vars":
+    us$0er: a
+  steps:
+    - protocol: http
+      request:
+        method: GET
+        url: '{{vars.user}}'
+operation: rename
+newName: account
+expect:
+  renameEdits: ["2:2-6", "7:19-23"]
+---
+name: "rename a variable bound under a bind key with a comment"
+document: |
+  schemaVersion: scenario/v1
+  steps:
+    - protocol: http
+      request:
+        method: GET
+        url: http://example.com
+      bind: # keep
+        vars:
+          user: '{{response.body.name}}'
+    - protocol: http
+      request:
+        method: GET
+        url: '{{vars.us$0er}}'
+operation: rename
+newName: account
+expect:
+  renameEdits: ["8:8-12", "12:19-23"]
+---
+name: "rename a variable with a quoted key"
+document: |
+  schemaVersion: scenario/v1
+  vars:
+    "us$0er": a
+  steps:
+    - protocol: http
+      request:
+        method: GET
+        url: '{{vars.user}}'
+operation: rename
+newName: account
+expect:
+  renameEdits: ["2:3-7", "7:19-23"]
