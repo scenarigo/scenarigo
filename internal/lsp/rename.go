@@ -374,20 +374,25 @@ func (s *Server) checkRenameScope(doc *document, v *yamlView, lines lineIndex, d
 			return fmt.Errorf("cannot rename steps.%s: the bind of an include step refers to a step of the included scenario with the same id", name)
 		}
 	}
-	if includers := s.directIncluders(uriToPath(doc.URI)); len(includers) > 0 {
+	includers, complete := s.directIncluders(uriToPath(doc.URI))
+	if len(includers) > 0 {
 		rel, err := filepath.Rel(uriToPath(s.rootURI), includers[0])
 		if err != nil {
 			rel = includers[0]
 		}
 		return fmt.Errorf("cannot rename %s.%s: %s includes this scenario and can refer to its %s", root, name, rel, root)
 	}
+	if !complete {
+		// A file the walk did not read may include this scenario.
+		return fmt.Errorf("cannot rename %s.%s: the workspace could not be fully searched for scenarios that include this one, which can refer to its %s", root, name, root)
+	}
 	return nil
 }
 
 // directIncluders returns the YAML files of the workspace that include the
-// file at path, sorted.
-func (s *Server) directIncluders(path string) []string {
-	edges, _ := s.includeEdges()
+// file at path, sorted, and whether the walk of the workspace read all of it.
+func (s *Server) directIncluders(path string) ([]string, bool) {
+	edges, complete := s.includeEdges()
 	var found []string
 	for _, includer := range invertEdges(edges)[path] {
 		if includer != path && !slices.Contains(found, includer) {
@@ -395,7 +400,7 @@ func (s *Server) directIncluders(path string) []string {
 		}
 	}
 	slices.Sort(found)
-	return found
+	return found, complete
 }
 
 // renameSymbol is a vars, secrets or steps name and the range of the name.

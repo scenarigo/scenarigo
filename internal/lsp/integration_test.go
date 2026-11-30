@@ -887,6 +887,24 @@ func TestEditorSession_Rename(t *testing.T) {
 		}
 	})
 
+	// A file the walk cannot read may be a scenario that includes this one.
+	t.Run("incomplete workspace walk", func(t *testing.T) {
+		client := newRunningTestClient(t)
+		root, file := newWorkspace(t)
+		if err := syscall.Mkfifo(filepath.Join(uriToPath(root), "a-pipe.yaml"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		client.initialize(1, root)
+		uri := file("child.yaml")
+		client.openDocument(uri, "schemaVersion: scenario/v1\nvars:\n  user: alice\nsteps:\n  - id: login\n    protocol: http\n")
+		for _, pos := range []Position{{Line: 2, Character: 3}, {Line: 4, Character: 9}} {
+			_, respErr := client.rename(2, uri, pos.Line, pos.Character, "account")
+			if respErr == nil || !strings.Contains(respErr.Message, "could not be fully searched") {
+				t.Errorf("line %d: expected a refusal for an incomplete walk, got %v", pos.Line, respErr)
+			}
+		}
+	})
+
 	t.Run("edits", func(t *testing.T) {
 		client := newRunningTestClient(t)
 		root, file := newWorkspace(t)
