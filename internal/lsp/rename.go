@@ -24,7 +24,10 @@ import (
 //     the template parser, and a name used as an index (vars["user"]) is
 //     refused;
 //   - a name declared through an alias or a merge key is declared somewhere
-//     the rename does not edit;
+//     the rename does not edit, and a declaration under an anchor that an
+//     alias reuses would change what the alias brings too;
+//   - a YAML document that an alias links with another document of the file
+//     shares names with it that a rename of one document would miss;
 //   - names that other files can use are not renamed from one file: names of
 //     a configuration file, names scenarigo.yaml also defines, the vars of a
 //     scenario that includes another one, and the names of a scenario that
@@ -136,7 +139,9 @@ func (p *renamePlan) check(newName string) error {
 // renameDoc is a YAML document of the file, with its kind and the lines it
 // spans.
 type renameDoc struct {
-	body        []*ast.MappingValueNode
+	node        ast.Node                // the body as written
+	body        []*ast.MappingValueNode // the entries of the body, merge keys expanded
+	index       int                     // the index of the document in the file
 	version     string
 	first, last int // 0-based lines; last is -1 for the last document
 }
@@ -160,7 +165,7 @@ func (s *Server) planRename(doc *document, pos Position) (*renamePlan, error) {
 	if d.body == nil || d.version == "ytt/v1" {
 		return nil, nil //nolint:nilnil // nothing to rename
 	}
-	sym, ok := renameTarget(doc, v, lines, d, pos)
+	sym, ok := renameTarget(doc, lines, d, pos)
 	if !ok {
 		return nil, nil //nolint:nilnil // nothing to rename
 	}
@@ -174,20 +179,29 @@ func (s *Server) planRename(doc *document, pos Position) (*renamePlan, error) {
 	if err := s.checkRenameScope(doc, v, lines, d, root, name); err != nil {
 		return nil, err
 	}
+	shared, linked := reusedAnchors(doc.Parsed.File, d.index)
+	if linked {
+		return nil, fmt.Errorf("cannot rename %s.%s: an alias links this YAML document with another YAML document of the file, which the rename does not edit", root, name)
+	}
 
 	config := s.configDefinitions()
 	plan := newRenamePlan(doc, v, d, sym, config)
 
 	// Declarations, then the references the text scan finds.
-	direct := false
-	for _, decl := range declarations(doc.Text, v, lines, d, root) {
+	direct := map[*ast.MappingValueNode]bool{}
+	for _, decl := range declarations(doc.Text, lines, d, root) {
 		if decl.name == name {
 			plan.ranges = appendRange(plan.ranges, decl.rng)
-			direct = true
+			direct[decl.node] = true
 		}
 	}
-	if (!direct && plan.declared[name] && !config.set(root)[name]) || slices.Contains(mergedNames(v, d, root), name) {
-		return nil, fmt.Errorf("cannot rename %s.%s: it is declared through an alias or merge key", root, name)
+	for _, mv := range resolvedDeclarations(v, d, root, name) {
+		if !direct[mv] {
+			return nil, fmt.Errorf("cannot rename %s.%s: it is declared through an alias or merge key", root, name)
+		}
+	}
+	if underReusedAnchor(shared, direct) {
+		return nil, fmt.Errorf("cannot rename %s.%s: it is declared under an anchor that an alias reuses, which the rename would change too", root, name)
 	}
 	for _, r := range templateRefRanges(doc.Text, root, name) {
 		if d.contains(r.Start.Line) {
@@ -231,7 +245,8 @@ func renameDocAt(doc *document, line int) (renameDoc, *yamlView) {
 	starts := docStartLines(doc.Parsed.File)
 	i := docIndexAt(starts, line)
 	v := documentView(doc.Parsed.File, i)
-	d := renameDoc{body: v.entries(doc.Parsed.File.Docs[i].Body), last: -1}
+	node := doc.Parsed.File.Docs[i].Body
+	d := renameDoc{node: node, body: v.entries(node), index: i, last: -1}
 	if i > 0 {
 		d.first = starts[i]
 	}
@@ -298,37 +313,111 @@ func resolvedNames(v *yamlView, d renameDoc, root string) []string {
 	return names
 }
 
-// mergedNames returns the names of vars or secrets mappings of a scenario
-// document that come from an alias or a merge key rather than from the
-// mapping itself.
-func mergedNames(v *yamlView, d renameDoc, root string) []string {
-	if root == nsSteps {
-		return nil
-	}
-	nodes := []ast.Node{v.entryValue(d.body, root)}
-	for _, step := range v.sequence(v.entryValue(d.body, nsSteps)) {
-		entries := v.entries(step)
-		nodes = append(nodes, v.entryValue(entries, root), v.entryValue(v.entries(v.entryValue(entries, "bind")), root))
-	}
-	var merged []string
-	for _, node := range nodes {
-		own := map[string]bool{}
-		if m, ok := unwrapAnchor(node).(*ast.MappingNode); ok {
-			for _, mv := range m.Values {
-				if _, isMerge := mv.Key.(*ast.MergeKeyNode); !isMerge && mv.Key != nil {
-					own[keyName(mv.Key)] = true
+// resolvedDeclarations returns the entries that declare name in a namespace
+// of a scenario document as the loader reads it, through aliases and merge
+// keys: the keys of vars or secrets at the top, in steps and in bind, or the
+// id entries of the steps.
+func resolvedDeclarations(v *yamlView, d renameDoc, root, name string) []*ast.MappingValueNode {
+	var out []*ast.MappingValueNode
+	keys := func(nodes []ast.Node) {
+		for _, node := range nodes {
+			for _, mv := range v.entries(node) {
+				if mv.Key != nil && keyName(mv.Key) == name {
+					out = append(out, mv)
 				}
 			}
-		} else if mv, ok := unwrapAnchor(node).(*ast.MappingValueNode); ok && mv.Key != nil {
-			own[keyName(mv.Key)] = true
 		}
-		for _, k := range v.keys(node) {
-			if !own[k] {
-				merged = append(merged, k)
+	}
+	if root != nsSteps {
+		keys(v.entryValues(d.body, []string{root}))
+	}
+	for _, seq := range v.entryValues(d.body, []string{nsSteps}) {
+		for _, step := range v.sequence(seq) {
+			entries := v.entries(step)
+			if root == nsSteps {
+				for _, mv := range entries {
+					if mv.Key != nil && keyName(mv.Key) == "id" && v.stringValue(mv.Value) == name {
+						out = append(out, mv)
+					}
+				}
+				continue
+			}
+			keys(v.entryValues(entries, []string{root}))
+			for _, bind := range v.entryValues(entries, []string{"bind"}) {
+				keys(v.entryValues(v.entries(bind), []string{root}))
 			}
 		}
 	}
-	return merged
+	return out
+}
+
+// reusedAnchors returns the anchored nodes that the aliases of the document
+// at index i of file refer to, and whether an alias links that document with
+// another one. An alias refers to the last anchor of its name in its own
+// document or in one before it, as yamlDocuments reads them.
+func reusedAnchors(file *ast.File, i int) ([]ast.Node, bool) {
+	type anchor struct {
+		node ast.Node
+		doc  int
+	}
+	anchors := map[string]anchor{}
+	var reused []ast.Node
+	linked := false
+	for j, d := range file.Docs {
+		if d.Body == nil {
+			continue
+		}
+		var aliases []string
+		ast.Walk(visitFunc(func(n ast.Node) {
+			switch n := n.(type) {
+			case *ast.AnchorNode:
+				if n.Name != nil && n.Value != nil {
+					anchors[n.Name.GetToken().Value] = anchor{node: n.Value, doc: j}
+				}
+			case *ast.AliasNode:
+				if n.Value != nil && n.Value.GetToken() != nil {
+					aliases = append(aliases, n.Value.GetToken().Value)
+				}
+			}
+		}), d.Body)
+		for _, name := range aliases {
+			a, ok := anchors[name]
+			switch {
+			case !ok:
+			case a.doc != j:
+				linked = linked || j == i || a.doc == i
+			case j == i:
+				reused = append(reused, a.node)
+			}
+		}
+	}
+	return reused, linked
+}
+
+// underReusedAnchor reports whether one of the entries is under one of the
+// anchored nodes.
+func underReusedAnchor(anchored []ast.Node, entries map[*ast.MappingValueNode]bool) bool {
+	found := false
+	for _, node := range anchored {
+		ast.Walk(visitFunc(func(n ast.Node) {
+			if mv, ok := n.(*ast.MappingValueNode); ok && entries[mv] {
+				found = true
+			}
+		}), node)
+	}
+	return found
+}
+
+// ownEntries returns the entries written in a mapping node, behind its
+// anchor and tag: not those of an alias or a merge key.
+func ownEntries(node ast.Node) []*ast.MappingValueNode {
+	switch n := unwrapAnchor(node).(type) {
+	case *ast.MappingNode:
+		return n.Values
+	case *ast.MappingValueNode:
+		return []*ast.MappingValueNode{n}
+	}
+	return nil
 }
 
 // unwrapAnchor returns the node behind anchors and tags, but not aliases.
@@ -410,7 +499,7 @@ type renameSymbol struct {
 }
 
 // renameTarget returns the symbol under the cursor.
-func renameTarget(doc *document, v *yamlView, lines lineIndex, d renameDoc, pos Position) (renameSymbol, bool) {
+func renameTarget(doc *document, lines lineIndex, d renameDoc, pos Position) (renameSymbol, bool) {
 	if _, inTemplate := getFullTemplateExpr(doc.Text, pos); inTemplate {
 		ref, ok := chainAt(doc.Text, pos)
 		if !ok || (ref.path[0] != nsVars && ref.path[0] != nsSecrets && ref.path[0] != nsSteps) {
@@ -425,7 +514,7 @@ func renameTarget(doc *document, v *yamlView, lines lineIndex, d renameDoc, pos 
 		return r.Start.Line == pos.Line && r.Start.Character <= pos.Character && pos.Character <= r.End.Character
 	}
 	for _, r := range []string{nsVars, nsSecrets, nsSteps} {
-		for _, decl := range declarations(doc.Text, v, lines, d, r) {
+		for _, decl := range declarations(doc.Text, lines, d, r) {
 			if within(decl.rng) || (decl.key != nil && within(*decl.key)) {
 				return renameSymbol{root: r, name: decl.name, target: decl.rng}, true
 			}
@@ -436,28 +525,22 @@ func renameTarget(doc *document, v *yamlView, lines lineIndex, d renameDoc, pos 
 
 type declaration struct {
 	name string
+	node *ast.MappingValueNode // the entry of the key, or of the id
 	rng  Range
 	key  *Range // the "id" key of a step id, which also selects it
 }
 
 // declarations returns the declarations of a namespace written in a
 // scenario document: the keys of vars or secrets at the top, in steps and in
-// bind, or the ids of the steps. Keys brought by aliases and merge keys are
-// not among them.
-func declarations(text string, v *yamlView, lines lineIndex, d renameDoc, root string) []declaration {
+// bind, or the ids of the steps. A declaration reached through an alias or a
+// merge key, or whose id is an alias, is not among them.
+func declarations(text string, lines lineIndex, d renameDoc, root string) []declaration {
 	var out []declaration
 	addKeys := func(node ast.Node) {
-		var values []*ast.MappingValueNode
-		switch n := node.(type) {
-		case *ast.MappingNode:
-			values = n.Values
-		case *ast.MappingValueNode:
-			values = []*ast.MappingValueNode{n}
-		}
-		for _, mv := range values {
+		for _, mv := range ownEntries(node) {
 			if key, ok := mv.Key.(*ast.StringNode); ok {
 				if r, ok := scalarRange(text, lines, key); ok {
-					out = append(out, declaration{name: key.Value, rng: r})
+					out = append(out, declaration{name: key.Value, node: mv, rng: r})
 				}
 			}
 		}
@@ -476,10 +559,14 @@ func declarations(text string, v *yamlView, lines lineIndex, d renameDoc, root s
 		}
 		return mv.Value
 	}
-	steps := v.sequence(v.entryValue(d.body, nsSteps))
+	body := ownEntries(d.node)
+	var steps []ast.Node
+	if seq, ok := unwrapAnchor(value(direct(body, nsSteps))).(*ast.SequenceNode); ok {
+		steps = seq.Values
+	}
 	if root == nsSteps {
 		for _, step := range steps {
-			mv := direct(v.entries(step), "id")
+			mv := direct(ownEntries(step), "id")
 			if mv == nil {
 				continue
 			}
@@ -491,7 +578,7 @@ func declarations(text string, v *yamlView, lines lineIndex, d renameDoc, root s
 			if !ok {
 				continue
 			}
-			decl := declaration{name: id.Value, rng: r}
+			decl := declaration{name: id.Value, node: mv, rng: r}
 			if key, ok := mv.Key.(*ast.StringNode); ok {
 				if kr, ok := scalarRange(text, lines, key); ok {
 					decl.key = &kr
@@ -501,11 +588,11 @@ func declarations(text string, v *yamlView, lines lineIndex, d renameDoc, root s
 		}
 		return out
 	}
-	addKeys(value(direct(d.body, root)))
+	addKeys(value(direct(body, root)))
 	for _, step := range steps {
-		entries := v.entries(step)
+		entries := ownEntries(step)
 		addKeys(value(direct(entries, root)))
-		addKeys(value(direct(v.entries(value(direct(entries, "bind"))), root)))
+		addKeys(value(direct(ownEntries(value(direct(entries, "bind"))), root)))
 	}
 	return out
 }

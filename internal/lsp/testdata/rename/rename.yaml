@@ -533,3 +533,245 @@ operation: rename
 newName: signin
 expect:
   renameError: "alias or merge key"
+---
+name: "a reference reached through an alias to another YAML document is not renamed"
+document: |
+  schemaVersion: scenario/v1
+  steps:
+    - protocol: http
+      request:
+        method: GET
+        url: &u 'http://example.com/{{vars.user}}'
+  ---
+  schemaVersion: scenario/v1
+  vars:
+    us$0er: b
+  steps:
+    - protocol: http
+      request:
+        method: GET
+        url: *u
+operation: rename
+newName: account
+expect:
+  renameError: "another YAML document"
+---
+name: "a reference that another YAML document aliases is not renamed"
+document: |
+  schemaVersion: scenario/v1
+  vars:
+    us$0er: a
+  steps:
+    - protocol: http
+      request:
+        method: GET
+        url: &u 'http://example.com/{{vars.user}}'
+  ---
+  schemaVersion: scenario/v1
+  vars:
+    user: b
+  steps:
+    - protocol: http
+      request:
+        method: GET
+        url: *u
+operation: rename
+newName: account
+expect:
+  renameError: "another YAML document"
+---
+name: "a step id merged from another YAML document is not renamed"
+document: |
+  schemaVersion: scenario/v1
+  steps:
+    - &login
+      id: login
+      protocol: http
+      request:
+        method: GET
+        url: http://example.com
+    - protocol: http
+      request:
+        method: GET
+        url: '{{steps.login.result}}'
+  ---
+  schemaVersion: scenario/v1
+  steps:
+    - <<: *login
+    - protocol: http
+      request:
+        method: GET
+        url: '{{steps.lo$0gin.result}}'
+operation: rename
+newName: signin
+expect:
+  renameError: "another YAML document"
+---
+name: "a step id that another YAML document merges is not renamed"
+document: |
+  schemaVersion: scenario/v1
+  steps:
+    - &login
+      id: lo$0gin
+      protocol: http
+      request:
+        method: GET
+        url: http://example.com
+    - protocol: http
+      request:
+        method: GET
+        url: '{{steps.login.result}}'
+  ---
+  schemaVersion: scenario/v1
+  steps:
+    - <<: *login
+    - protocol: http
+      request:
+        method: GET
+        url: '{{steps.login.result}}'
+operation: rename
+newName: signin
+expect:
+  renameError: "another YAML document"
+---
+name: "a step id brought by a merge key is not renamed"
+document: |
+  schemaVersion: scenario/v1
+  anchors:
+    login: &login
+      id: login
+      protocol: http
+      request:
+        method: GET
+        url: http://example.com
+  steps:
+    - <<: *login
+    - protocol: http
+      request:
+        method: GET
+        url: '{{steps.lo$0gin.result}}'
+operation: rename
+newName: signin
+expect:
+  renameError: "alias or merge key"
+---
+name: "a variable under an anchor that an alias reuses is not renamed"
+document: |
+  schemaVersion: scenario/v1
+  vars: &v
+    us$0er: a
+  steps:
+    - protocol: http
+      request:
+        method: GET
+        url: '{{vars.user}}'
+        header: *v
+operation: rename
+newName: account
+expect:
+  renameError: "anchor that an alias reuses"
+---
+name: "a step id under an anchor that a merge key reuses is not renamed"
+document: |
+  schemaVersion: scenario/v1
+  steps:
+    - &login
+      id: lo$0gin
+      protocol: http
+      request:
+        method: GET
+        url: http://example.com
+    - <<: *login
+      if: '{{steps.login.result == "passed"}}'
+operation: rename
+newName: signin
+expect:
+  renameError: "anchor that an alias reuses"
+---
+name: "anchors that no alias of the declaration reuses do not stop the rename"
+document: |
+  schemaVersion: scenario/v1
+  anchors:
+    h: &h
+      X-A: b
+  vars: &v
+    us$0er: a
+  steps:
+    - protocol: http
+      request:
+        method: GET
+        url: '{{vars.user}}'
+        header: *h
+operation: rename
+newName: account
+expect:
+  renameEdits: ["5:2-6", "10:19-23"]
+---
+name: "an alias between two other YAML documents does not stop the rename"
+document: |
+  schemaVersion: scenario/v1
+  anchors:
+    h: &h
+      X-A: b
+  ---
+  schemaVersion: scenario/v1
+  vars:
+    us$0er: a
+  steps:
+    - protocol: http
+      request:
+        method: GET
+        url: '{{vars.user}}'
+  ---
+  schemaVersion: scenario/v1
+  steps:
+    - protocol: http
+      request:
+        method: GET
+        url: http://example.com
+        header: *h
+operation: rename
+newName: account
+expect:
+  renameEdits: ["7:2-6", "12:19-23"]
+---
+name: "step vars brought by a merge key are not renamed"
+document: |
+  schemaVersion: scenario/v1
+  anchors:
+    base: &base
+      vars:
+        user: a
+  steps:
+    - <<: *base
+      protocol: http
+      request:
+        method: GET
+        url: '{{vars.us$0er}}'
+operation: rename
+newName: account
+expect:
+  renameError: "alias or merge key"
+---
+name: "a variable bound through a merge key is not renamed"
+document: |
+  schemaVersion: scenario/v1
+  anchors:
+    bound: &bound
+      user: '{{response.body.name}}'
+  steps:
+    - protocol: http
+      request:
+        method: GET
+        url: http://example.com
+      bind:
+        vars:
+          <<: *bound
+    - protocol: http
+      request:
+        method: GET
+        url: '{{vars.us$0er}}'
+operation: rename
+newName: account
+expect:
+  renameError: "alias or merge key"
