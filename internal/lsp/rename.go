@@ -28,6 +28,8 @@ import (
 //     alias reuses would change what the alias brings too;
 //   - a YAML document that an alias links with another document of the file
 //     shares names with it that a rename of one document would miss;
+//   - a file with ytt annotations is not renamed: ytt can fill in names,
+//     step ids and includes;
 //   - names that other files can use are not renamed from one file: names of
 //     a configuration file, names scenarigo.yaml also defines, the vars of a
 //     scenario that includes another one, and the names of a scenario that
@@ -170,6 +172,10 @@ func (s *Server) planRename(doc *document, pos Position) (*renamePlan, error) {
 		return nil, nil //nolint:nilnil // nothing to rename
 	}
 	root, name := sym.root, sym.name
+	if strings.Contains(doc.Text, "#@") {
+		// As in the template diagnostics: what ytt fills in is not in this text.
+		return nil, fmt.Errorf("cannot rename %s.%s: the file has ytt annotations (#@), which can fill in names, step ids and includes that the rename cannot see", root, name)
+	}
 	if d.version == "config/v1" {
 		return nil, fmt.Errorf("cannot rename %s.%s: the names of a configuration file can be used by every scenario", root, name)
 	}

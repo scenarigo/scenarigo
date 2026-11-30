@@ -104,3 +104,16 @@ document: |
 operation: prepareRename
 expect:
   prepareIsNull: true
+---
+name: "prepare reports ytt annotations"
+document: |
+  schemaVersion: scenario/v1
+  vars: #@ data.values.vars
+  steps:
+    - protocol: http
+      request:
+        method: GET
+        url: '{{vars.mes$0sage}}'
+operation: prepareRename
+expect:
+  prepareError: "ytt"
