@@ -96,6 +96,10 @@ func (s *Server) handleRename(req *Request) {
 		s.sendResponse(req.ID, nil, &ResponseError{Code: codeRequestFailed, Message: "the document is not open"})
 		return
 	}
+	if !isScenarigoDocument(doc) {
+		s.sendResponse(req.ID, nil, nil) // stay silent on YAML that is not scenarigo's
+		return
+	}
 	plan, err := s.planRename(doc, s.decodePosition(doc.Text, params.Position))
 	if err == nil && plan == nil {
 		err = errors.New("there is no variable, secret or step id to rename here")
@@ -147,6 +151,9 @@ func (d renameDoc) contains(line int) bool {
 func (s *Server) planRename(doc *document, pos Position) (*renamePlan, error) {
 	if doc.Parsed == nil || doc.Parsed.File == nil || doc.Parsed.Text != doc.Text {
 		return nil, nil //nolint:nilnil // nothing to rename in text that does not parse
+	}
+	if !isScenarigoDocument(doc) {
+		return nil, nil //nolint:nilnil // not a scenarigo file
 	}
 	lines := newLineIndex(doc.Text)
 	d, v := renameDocAt(doc, pos.Line)

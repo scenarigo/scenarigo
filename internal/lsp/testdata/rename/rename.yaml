@@ -433,3 +433,16 @@ operation: rename
 newName: account
 expect:
   renameEdits: ["2:2-6", "7:19-23"]
+---
+name: "a YAML file without schemaVersion is not renamed"
+document: |
+  on: push
+  jobs:
+    build:
+      runs-on: ubuntu-latest
+      steps:
+        - run: echo "${{ vars.TO$0KEN }}"
+operation: rename
+newName: SECRET
+expect:
+  renameEdits: []

@@ -92,3 +92,15 @@ document: |
 operation: prepareRename
 expect:
   prepareRange: "2:9-14"
+---
+name: "nothing to rename in a YAML file without schemaVersion"
+document: |
+  on: push
+  jobs:
+    build:
+      runs-on: ubuntu-latest
+      steps:
+        - run: echo "${{ vars.TO$0KEN }}"
+operation: prepareRename
+expect:
+  prepareIsNull: true
