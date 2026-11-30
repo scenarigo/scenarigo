@@ -168,6 +168,7 @@ internal/lsp/
   yamlview.go           # Alias and merge key resolution
   include.go            # Included and including scenarios
   ytt.go                # ytt annotation handling
+  option.go             # Server options and the exit of the process
   yamlutil/
     position.go         # YAML AST analysis (FindNodeAtPosition, GetCursorContext)
 
@@ -223,6 +224,7 @@ internal/lsp/
   position_test.go        # Column conversions between bytes, runes and UTF-16
   transport_test.go       # Message framing and protocol error responses
   uri_test.go             # file URI <-> path conversions
+  option_test.go          # The exit hook of the server
   e2e_test.go             # [e2e_lsp] Binary subprocess + Neovim headless tests
   testdata/
     completion/           # Completion fixtures
@@ -294,3 +296,24 @@ make test/lsp-e2e
 # All together
 go test -tags e2e_lsp ./internal/lsp/...
 ```
+
+## Performance
+
+### Profiles
+
+`scenarigo lsp` writes profiles for `go tool pprof` when you give it a file:
+
+| Flag | Profile |
+|---|---|
+| `--cpuprofile <file>` | CPU, from the start of the server until it stops |
+| `--memprofile <file>` | Heap, when the server stops |
+
+Add the flags to the command of your editor, for example `cmd = { "scenarigo", "lsp", "--cpuprofile", "/tmp/lsp.cpu", "--memprofile", "/tmp/lsp.mem" }` in Neovim. The server writes the files when it stops on an `exit` notification, at the end of its input, or on an interrupt. A server killed by another signal leaves no complete profile.
+
+```bash
+go tool pprof -top /tmp/lsp.cpu
+go tool pprof -sample_index=alloc_space -top /tmp/lsp.mem   # all allocations of the session
+go tool pprof -sample_index=inuse_space -top /tmp/lsp.mem   # what was live at the end
+```
+
+The server opens no port for profiling.
