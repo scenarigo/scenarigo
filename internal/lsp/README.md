@@ -225,6 +225,7 @@ internal/lsp/
   transport_test.go       # Message framing and protocol error responses
   uri_test.go             # file URI <-> path conversions
   option_test.go          # The exit hook of the server
+  perf_test.go            # Benchmarks, allocation bounds and the retained heap
   e2e_test.go             # [e2e_lsp] Binary subprocess + Neovim headless tests
   testdata/
     completion/           # Completion fixtures
@@ -298,6 +299,28 @@ go test -tags e2e_lsp ./internal/lsp/...
 ```
 
 ## Performance
+
+The server parses a document and checks it again on every change, so the cost of a change grows with the size of the document. `perf_test.go` measures the handlers in process, with their output discarded, on the YAML files under `examples/` and on generated scenario files of 10 KiB, 100 KiB and 1 MiB. The generated files are built by the tests and not committed.
+
+### Benchmarks
+
+```bash
+go test -run '^$' -bench . -benchmem ./internal/lsp/
+```
+
+`BenchmarkDocument` opens and closes documents, changes one character, completes a value and a template, and hovers. `BenchmarkIncludeWalk` walks a workspace for the files that include each other, which the server does once per workspace, the first time diagnostics need the scenarios that include a file.
+
+### Allocation Bounds
+
+`TestAllocationBounds` fails when an operation on the examples or on the 100 KiB file allocates more bytes or objects per call than its bound. The test checks allocations, not time, because allocations do not depend on the machine. The race detector changes allocations, so the test is skipped under `-race`. Run it with `-v` to print what each operation allocates:
+
+```bash
+go test -run TestAllocationBounds -v ./internal/lsp/
+```
+
+When a change makes an operation cheaper, lower its bound to the new value plus a half. A change that raises a bound needs a reason in its pull request.
+
+`TestRetainedHeap` opens and closes 100 documents next to one that stays open, and fails when the live heap grows by more than 1 MiB.
 
 ### Profiles
 
