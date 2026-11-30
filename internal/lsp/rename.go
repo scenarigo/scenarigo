@@ -182,6 +182,9 @@ func (s *Server) planRename(doc *document, pos Position) (*renamePlan, error) {
 	if s.rootURI == "" {
 		return nil, fmt.Errorf("cannot rename %s.%s: without a workspace root, the scenarios that include this one cannot be checked", root, name)
 	}
+	if !s.inIncludeRoot(uriToPath(doc.URI)) {
+		return nil, fmt.Errorf("cannot rename %s.%s: the file is outside the workspace root, where the scenarios that include it cannot be checked", root, name)
+	}
 	if err := s.checkRenameScope(doc, v, lines, d, root, name); err != nil {
 		return nil, err
 	}
@@ -482,6 +485,13 @@ func (s *Server) checkRenameScope(doc *document, v *yamlView, lines lineIndex, d
 		return fmt.Errorf("cannot rename %s.%s: the workspace could not be fully searched for scenarios that include this one, which can refer to its %s", root, name, root)
 	}
 	return nil
+}
+
+// inIncludeRoot reports whether path is under the directory that the include
+// index walks, with the test includeEdges applies to open buffers.
+func (s *Server) inIncludeRoot(path string) bool {
+	root := filepath.Clean(uriToPath(s.rootURI))
+	return strings.HasPrefix(path, root+string(filepath.Separator))
 }
 
 // directIncluders returns the YAML files of the workspace that include the
