@@ -775,3 +775,30 @@ operation: rename
 newName: account
 expect:
   renameError: "alias or merge key"
+---
+name: "a file with ytt annotations is not renamed"
+document: |
+  #@ load("@ytt:data", "data")
+  schemaVersion: scenario/v1
+  vars: #@ data.values.vars
+  steps:
+    - protocol: http
+      request:
+        method: GET
+        url: '{{vars.mes$0sage}}'
+operation: rename
+newName: greeting
+expect:
+  renameError: "ytt"
+---
+name: "an include filled in by ytt stops the rename"
+document: |
+  schemaVersion: scenario/v1
+  vars:
+    us$0er: a
+  steps:
+    - include: #@ child
+operation: rename
+newName: account
+expect:
+  renameError: "ytt"
