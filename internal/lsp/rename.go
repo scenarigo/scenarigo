@@ -506,10 +506,10 @@ func (s *Server) yttRefusal(root, name string) error {
 }
 
 // inIncludeRoot reports whether path is under the directory that the include
-// index walks, with the test includeEdges applies to open buffers.
+// index of includeEdges(path) walks, with the test it applies to open buffers.
 func (s *Server) inIncludeRoot(path string) bool {
-	root := filepath.Clean(uriToPath(s.rootURI))
-	return strings.HasPrefix(path, root+string(filepath.Separator))
+	root := s.includeRootOf(path)
+	return root != "" && strings.HasPrefix(path, root+string(filepath.Separator))
 }
 
 // directIncluders returns the YAML files of the workspace that include the
