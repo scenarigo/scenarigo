@@ -802,3 +802,35 @@ operation: rename
 newName: account
 expect:
   renameError: "ytt"
+---
+name: "a new name with a $ is rejected"
+document: |
+  schemaVersion: scenario/v1
+  vars:
+    us$0er: alice
+operation: rename
+newName: "us$er"
+expect:
+  renameError: "not a valid name"
+---
+name: "a name used only in another YAML document is free"
+document: |
+  schemaVersion: scenario/v1
+  steps:
+    - protocol: http
+      request:
+        method: GET
+        url: '{{vars.host ?? "x"}}'
+  ---
+  schemaVersion: scenario/v1
+  vars:
+    us$0er: a
+  steps:
+    - protocol: http
+      request:
+        method: GET
+        url: '{{vars.user}}'
+operation: rename
+newName: host
+expect:
+  renameEdits: ["9:2-6", "14:19-23"]

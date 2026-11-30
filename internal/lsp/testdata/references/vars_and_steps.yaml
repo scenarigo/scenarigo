@@ -138,3 +138,42 @@ document: |
 operation: references
 expect:
   referenceCount: 2
+---
+name: "a quoted step id with a comment finds its references from the id"
+document: |
+  schemaVersion: scenario/v1
+  steps:
+    - id: "lo$0gin" # the login step
+      protocol: http
+    - protocol: http
+      request:
+        url: "{{steps.login.result}}"
+operation: references
+expect:
+  referenceCount: 2
+---
+name: "a quoted step id with a comment finds its references from the id key"
+document: |
+  schemaVersion: scenario/v1
+  steps:
+    - i$0d: "login" # the login step
+      protocol: http
+    - protocol: http
+      request:
+        url: "{{steps.login.result}}"
+operation: references
+expect:
+  referenceCount: 2
+---
+name: "a reference finds a quoted step id with a comment"
+document: |
+  schemaVersion: scenario/v1
+  steps:
+    - id: "login" # the login step
+      protocol: http
+    - protocol: http
+      request:
+        url: "{{steps.lo$0gin.result}}"
+operation: references
+expect:
+  referenceCount: 2
