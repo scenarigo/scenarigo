@@ -316,11 +316,11 @@ func mergedNames(v *yamlView, d renameDoc, root string) []string {
 		if m, ok := unwrapAnchor(node).(*ast.MappingNode); ok {
 			for _, mv := range m.Values {
 				if _, isMerge := mv.Key.(*ast.MergeKeyNode); !isMerge && mv.Key != nil {
-					own[mv.Key.String()] = true
+					own[keyName(mv.Key)] = true
 				}
 			}
 		} else if mv, ok := unwrapAnchor(node).(*ast.MappingValueNode); ok && mv.Key != nil {
-			own[mv.Key.String()] = true
+			own[keyName(mv.Key)] = true
 		}
 		for _, k := range v.keys(node) {
 			if !own[k] {
@@ -464,7 +464,7 @@ func declarations(text string, v *yamlView, lines lineIndex, d renameDoc, root s
 	}
 	direct := func(entries []*ast.MappingValueNode, key string) *ast.MappingValueNode {
 		for _, mv := range entries {
-			if mv.Key != nil && mv.Key.String() == key {
+			if mv.Key != nil && keyName(mv.Key) == key {
 				return mv
 			}
 		}
