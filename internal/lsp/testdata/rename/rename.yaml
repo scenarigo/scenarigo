@@ -513,3 +513,23 @@ operation: rename
 newName: account
 expect:
   renameEdits: ["2:3-7", "7:19-23"]
+---
+name: "a step id given by an alias is not renamed"
+document: |
+  schemaVersion: scenario/v1
+  anchors:
+    loginId: &loginId login
+  steps:
+    - id: *loginId
+      protocol: http
+      request:
+        method: GET
+        url: http://example.com
+    - protocol: http
+      request:
+        method: GET
+        url: '{{steps.lo$0gin.result}}'
+operation: rename
+newName: signin
+expect:
+  renameError: "alias or merge key"
