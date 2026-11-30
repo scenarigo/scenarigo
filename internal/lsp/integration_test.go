@@ -905,6 +905,32 @@ func TestEditorSession_Rename(t *testing.T) {
 		}
 	})
 
+	// The scenarios that include a file outside the workspace root are not
+	// searched.
+	// "a2" starts with the name of the root "a" but is not under it.
+	for _, outside := range []string{"b", "a2"} {
+		t.Run("outside the workspace root in "+outside, func(t *testing.T) {
+			ws := t.TempDir()
+			for _, dir := range []string{"a", outside} {
+				if err := os.Mkdir(filepath.Join(ws, dir), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			parent := "schemaVersion: scenario/v1\nsteps:\n  - include: child.yaml\n    bind:\n      vars:\n        status: '{{steps.login.result}}'\n"
+			if err := os.WriteFile(filepath.Join(ws, outside, "parent.yaml"), []byte(parent), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			client := newRunningTestClient(t)
+			client.initialize(1, pathToURI(filepath.Join(ws, "a")))
+			uri := pathToURI(filepath.Join(ws, outside, "child.yaml"))
+			client.openDocument(uri, "schemaVersion: scenario/v1\nsteps:\n  - id: login\n    protocol: http\n")
+			_, respErr := client.rename(2, uri, 2, 9, "signin")
+			if respErr == nil || !strings.Contains(respErr.Message, "outside the workspace") {
+				t.Errorf("expected a refusal outside the workspace root, got %v", respErr)
+			}
+		})
+	}
+
 	t.Run("edits", func(t *testing.T) {
 		client := newRunningTestClient(t)
 		root, file := newWorkspace(t)
