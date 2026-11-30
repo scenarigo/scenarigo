@@ -28,7 +28,9 @@ import (
 //     alias reuses would change what the alias brings too;
 //   - a YAML document that an alias links with another document of the file
 //     shares names with it that a rename of one document would miss;
-//   - a file with ytt annotations is not renamed: ytt can fill in names,
+//   - a file with ytt annotations is not renamed, nor any file of the
+//     workspace while scenarigo.yaml enables ytt, or mentions it where the
+//     server cannot read whether it does: ytt can fill in or overlay names,
 //     step ids and includes;
 //   - names that other files can use are not renamed from one file: names of
 //     a configuration file, names scenarigo.yaml also defines, the vars of a
@@ -175,6 +177,9 @@ func (s *Server) planRename(doc *document, pos Position) (*renamePlan, error) {
 	if strings.Contains(doc.Text, "#@") {
 		// As in the template diagnostics: what ytt fills in is not in this text.
 		return nil, fmt.Errorf("cannot rename %s.%s: the file has ytt annotations (#@), which can fill in names, step ids and includes that the rename cannot see", root, name)
+	}
+	if err := s.yttRefusal(root, name); err != nil {
+		return nil, err
 	}
 	if d.version == "config/v1" {
 		return nil, fmt.Errorf("cannot rename %s.%s: the names of a configuration file can be used by every scenario", root, name)
@@ -483,6 +488,19 @@ func (s *Server) checkRenameScope(doc *document, v *yamlView, lines lineIndex, d
 	if !complete {
 		// A file the walk did not read may include this scenario.
 		return fmt.Errorf("cannot rename %s.%s: the workspace could not be fully searched for scenarios that include this one, which can refer to its %s", root, name, root)
+	}
+	return nil
+}
+
+// yttRefusal returns why a rename of root.name is refused for what
+// scenarigo.yaml says of ytt, or nil.
+func (s *Server) yttRefusal(root, name string) error {
+	switch s.configYTT() {
+	case yttEnabled:
+		return fmt.Errorf("cannot rename %s.%s: scenarigo.yaml enables ytt, and renames are refused in every file of the workspace while it does: its default files and ytt/v1 overlays can change the names, step ids and includes of a scenario", root, name)
+	case yttUnknown:
+		return fmt.Errorf("cannot rename %s.%s: scenarigo.yaml mentions ytt and the server cannot read whether it enables it: the default files and ytt/v1 overlays can change the names, step ids and includes of a scenario", root, name)
+	case yttDisabled:
 	}
 	return nil
 }
