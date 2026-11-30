@@ -467,6 +467,10 @@ func TestRetainedHeap(t *testing.T) {
 		srv.handleMessage(closeRequest(t, uri))
 	}
 	live := func() uint64 {
+		// A sync.Pool keeps what it holds through one collection, in its
+		// victim cache: go-yaml pools scanner contexts that hold the tokens of
+		// the last parse, which then count as live once in a while.
+		runtime.GC()
 		runtime.GC()
 		var m runtime.MemStats
 		runtime.ReadMemStats(&m)
