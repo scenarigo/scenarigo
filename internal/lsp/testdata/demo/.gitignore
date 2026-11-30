@@ -1,0 +1,4 @@
+# Written by scenarigo plugin build.
+/plugin/src/go.mod
+/plugin/src/go.sum
+/.nvimlog
