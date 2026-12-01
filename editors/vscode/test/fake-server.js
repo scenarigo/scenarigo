@@ -5,6 +5,8 @@
 // script that prints something would. FAKE_CRASH_ONCE names a file: when it
 // does not exist yet, the server creates it and exits after initialized.
 // FAKE_EXIT_IF names a file: when it exists, the server exits at once.
+// FAKE_IGNORE_EXIT keeps the server running after exit, also once its
+// input has closed.
 const fs = require('node:fs');
 
 // The extension checks for the lsp command first.
@@ -17,6 +19,10 @@ fs.appendFileSync(process.env.FAKE_SERVER_LOG, `${JSON.stringify({ pid: process.
 
 if (process.env.FAKE_EXIT_IF && fs.existsSync(process.env.FAKE_EXIT_IF)) {
   process.exit(1);
+}
+
+if (process.env.FAKE_IGNORE_EXIT) {
+  setInterval(() => {}, 1000);
 }
 
 if (process.env.FAKE_GARBAGE) {
@@ -51,7 +57,7 @@ process.stdin.on('data', (data) => {
     } else if (message.method === 'initialized' && process.env.FAKE_CRASH_ONCE && !fs.existsSync(process.env.FAKE_CRASH_ONCE)) {
       fs.writeFileSync(process.env.FAKE_CRASH_ONCE, '');
       process.exit(1);
-    } else if (message.method === 'exit') {
+    } else if (message.method === 'exit' && !process.env.FAKE_IGNORE_EXIT) {
       process.exit(0);
     }
   }

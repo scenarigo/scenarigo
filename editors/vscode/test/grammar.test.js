@@ -1,10 +1,11 @@
-// Tokenizes YAML documents with a YAML grammar and the injection grammar,
+// Tokenizes YAML documents with a YAML grammar and the injection grammars,
 // registered from package.json as VS Code registers them, using the TextMate
 // engine and the Oniguruma regular expressions VS Code uses. The injection
-// selector, injectTo and the patterns are all exercised.
+// selectors, injectTo and the patterns are all exercised.
 //
-// The YAML grammar is the TextMate one from the tm-grammars package. VS Code
-// ships another one (extensions/yaml/syntaxes in the VS Code repository); set
+// The YAML grammar is the TextMate one from the tm-grammars package. Some
+// VS Code versions ship another one (extensions/yaml/syntaxes in the VS Code
+// repository); set
 // YAML_GRAMMAR_DIR to a directory holding its files to run the test with it.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -115,10 +116,15 @@ async function main() {
   assert.equal(innermost(doubleQuoted, 'x'), 'string.quoted.double.scenarigo', JSON.stringify(tokens(doubleQuoted)));
   assert.ok(comment(doubleQuoted).length > 0 && !comment(doubleQuoted).some(([, , s]) => s.includes(TEMPLATE)), JSON.stringify(tokens(doubleQuoted)));
 
-  // A template string holding {{ does not open a template in the template.
-  const nested = "c: '{{ \"{{\" }}' # comment";
-  assert.ok(comment(nested).length > 0 && !comment(nested).some(([, , s]) => s.includes(TEMPLATE)), JSON.stringify(tokens(nested)));
-  assert.equal(scopes(nested, '{{').filter((s) => s === TEMPLATE).length, 1);
+  // A template string holding {{ does not open a template in the template,
+  // in a plain, a single-quoted and a double-quoted scalar.
+  for (const nested of ['c: a {{ "{{" }} # comment', "c: '{{ \"{{\" }}' # comment", 'c: "{{ \\"{{\\" }}" # comment']) {
+    const all = JSON.stringify(tokens(nested));
+    assert.ok(comment(nested).length > 0 && !comment(nested).some(([, , s]) => s.includes(TEMPLATE)), all);
+    const inner = scopes(nested, '{{', { n: 1 });
+    assert.equal(inner.filter((s) => s === TEMPLATE).length, 1, all);
+    assert.ok(!inner.includes('punctuation.section.embedded.begin.scenarigo'), all);
+  }
 
   // An unclosed template or template string ends with its line, and in a
   // quoted scalar with the scalar, so that the rest of the document stays
@@ -129,14 +135,23 @@ async function main() {
     ['a: "{{ \\"abc }}"', 'b: c'],
     ['a: |', '  {{ vars.x', '  more', 'b: c'],
     ['a: {{vars.x', 'b: c'],
+    ['a: |', '  {{ "abc', '  more', 'b: c'],
+    ['a: {{ "abc', 'b: c'],
+    ['k: "{{ \\"C:\\\\"', 'b: c'],
+    // A backslash escaped in YAML: the quote after it closes the scalar.
+    ['k: "{{ a\\\\" # c', 'b: c'],
   ];
-  unclosed.push(['k: "{{ \\"C:\\\\"', 'b: c']);
   for (const lines of unclosed) {
     const d = lines.join('\n');
     assert.equal(keyOf(d, 'b'), 'entity.name.tag.yaml', JSON.stringify(tokens(d)));
-    assert.ok(!tokens(d).some(([l, , s]) => l > 0 && s.includes(TEMPLATE) && lines[l] !== '  {{ vars.x'), JSON.stringify(tokens(d)));
+    assert.ok(!tokens(d).some(([l, , s]) => s.includes(TEMPLATE) && !lines[l].includes('{{')), JSON.stringify(tokens(d)));
+    assert.ok(!comment(d).some(([, , s]) => s.includes(TEMPLATE)), JSON.stringify(tokens(d)));
   }
-  assert.ok(!tokens("host: '{{env.HOST\nb: c").some(([l, , s]) => l > 0 && s.includes(TEMPLATE)));
+  // A quoted scalar that goes on to the next line: the template and the
+  // template string end with their line.
+  for (const d of ["host: '{{env.HOST\n  b'", "host: '{{ \"abc\n  b'", 'host: "{{env.HOST\n  b"', 'host: "{{ \\"abc\n  b"']) {
+    assert.ok(!tokens(d).some(([l, , s]) => l > 0 && s.includes(TEMPLATE)), `${d}: ${JSON.stringify(tokens(d))}`);
+  }
 
   // Escapes: \{ is a brace, not a template; \\ is a backslash, so
   // \\{{ is a backslash before a template. A double-quoted scalar escapes
@@ -157,6 +172,8 @@ async function main() {
   const quotes = "q: 'it''s {{ \"a''b\" }} ok'\nb: c";
   assert.equal(innermost(quotes, 'b', { line: 1 }), 'entity.name.tag.yaml', JSON.stringify(tokens(quotes)));
   assert.equal(innermost(quotes, 'a', { line: 0 }), 'string.quoted.double.scenarigo', JSON.stringify(tokens(quotes)));
+  const quotedInTemplate = "q: '{{ vars.x == ''a'' }}' # c";
+  assert.ok(inTemplate(quotedInTemplate, '}}'), JSON.stringify(tokens(quotedInTemplate)));
 
   // The injection takes priority over the YAML grammar (L:), also on the
   // continuation line of a plain scalar.
