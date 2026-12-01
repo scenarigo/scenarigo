@@ -1,6 +1,7 @@
 package lsp
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -2084,11 +2085,12 @@ func TestEditorSession_RunLensReadsScenarigoYAMLFromDisk(t *testing.T) {
 	excluding := "schemaVersion: config/v1\ninput:\n  excludes: ['a\\.yaml$']\n"
 	plain := "schemaVersion: config/v1\n"
 	for _, tc := range []struct {
-		name, disk, buffer string
-		want               int
+		name, disk, buffer, bufferPath, scenarioPath string
+		want                                         int
 	}{
 		{name: "the buffer drops the exclude", disk: excluding, buffer: plain, want: 0},
 		{name: "the buffer adds the exclude", disk: plain, buffer: excluding, want: 1},
+		{name: "a buffer not on disk is not a directory to run from", disk: excluding, buffer: plain, bufferPath: "sub/scenarigo.yaml", scenarioPath: "sub/a.yaml", want: 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			client := newRunningTestClient(t)
@@ -2097,8 +2099,8 @@ func TestEditorSession_RunLensReadsScenarigoYAMLFromDisk(t *testing.T) {
 				t.Fatal(err)
 			}
 			client.initialize(1, root)
-			client.openDocument(file("scenarigo.yaml"), tc.buffer)
-			uri := file("a.yaml")
+			client.openDocument(file(cmp.Or(tc.bufferPath, "scenarigo.yaml")), tc.buffer)
+			uri := file(cmp.Or(tc.scenarioPath, "a.yaml"))
 			client.openDocument(uri, scenario)
 			client.sendRequest(2, "textDocument/codeLens", CodeLensParams{TextDocument: TextDocumentIdentifier{URI: uri}})
 			var lenses []CodeLens

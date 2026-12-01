@@ -2,12 +2,16 @@ package lsp
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 
+	"github.com/goccy/go-yaml"
+
 	"github.com/scenarigo/scenarigo/internal/lsp/yamlutil"
+	"github.com/scenarigo/scenarigo/schema"
 )
 
 // Code lenses.
@@ -56,8 +60,9 @@ var yamlFileName = regexp.MustCompile(`(?i)\.ya?ml$`)
 // scenarigo.yaml, from the file up to its workspace folder. scenarigo skips
 // a file whose name is not .yaml or .yml, and one that input.excludes of
 // that scenarigo.yaml matches, and reports success with no output, so such
-// a file gets no lens. A scenarigo.yaml the server does not read (one larger
-// than readScannedFile reads) or cannot read leaves the lens.
+// a file gets no lens. A scenarigo.yaml the server does not read (one out of
+// the scope of configExcludes, such as one larger than 4 KiB) or cannot read
+// leaves the lens.
 func (s *Server) runReads(path string) bool {
 	if path == "" || !yamlFileName.MatchString(path) {
 		return false
@@ -106,53 +111,59 @@ func (s *Server) runDirectory(path string) (string, bool) {
 	}
 }
 
-// configExcludes reads input.excludes of a scenarigo.yaml as the loader
-// does, or reports false when it cannot: the file does not parse, has more
-// than one document, or holds a pattern that the loader cannot decode or
-// compile, which fails the run visibly. scenarigo matches the patterns in
-// order and panics on a null one, so only the patterns before the first
-// null one are returned.
+// configExcludes returns the patterns of input.excludes that scenarigo
+// matches a path against, up to the first one left without a regexp, where
+// scenarigo stops. They come from the decoder and the types of scenarigo's
+// loader, into a type that holds input alone: the loader would also fill
+// protocols and plugins, whose cost grows faster than the text. Without an
+// alias, the patterns are the loader's whenever it accepts the file. It
+// reports false when the decoder fails or panics, and when the text is out of
+// scope: larger than maxConfigExcludesSize, not read by yamlutil.Parse, more
+// than one document (which the loader rejects), or with an alias (which the
+// decoder expands without a bound, and resolves by the order of its fields).
 func configExcludes(text string) ([]*regexp.Regexp, bool) {
+	if len(text) > maxConfigExcludesSize {
+		return nil, false
+	}
 	parsed := yamlutil.Parse(text)
-	if parsed == nil || parsed.File == nil || len(parsed.File.Docs) != 1 {
+	if parsed == nil || parsed.File == nil || len(parsed.File.Docs) != 1 || hasAlias(parsed.File.Docs[0]) {
+		return nil, false
+	}
+	var cfg struct {
+		Input schema.InputConfig `yaml:"input"`
+	}
+	err := errors.New("the decoder panicked")
+	func() {
+		// The decoder panics on some tagged values: the file is one the user
+		// is editing, and the server has to outlive it.
+		defer func() { _ = recover() }()
+		err = yaml.NodeToValue(parsed.File.Docs[0].Body, &cfg, yaml.UseOrderedMap())
+	}()
+	if err != nil {
 		return nil, false
 	}
 	var out []*regexp.Regexp
-	read, null := true, false
-	for v, d := range yamlDocuments(parsed.File) {
-		node := v.configEntryValue(v.configEntryValue(d.Body, "input"), "excludes")
-		for _, e := range v.sequence(node) {
-			budget := maxResolvedValues
-			value, err := (&resolver{view: v, budget: &budget}).value(e)
-			if err != nil {
-				return nil, false
-			}
-			if value == nil {
-				null = true
-				continue
-			}
-			var pattern string
-			if err := remarshal(value, &pattern); err != nil {
-				return nil, false
-			}
-			re, err := regexp.Compile(pattern)
-			if err != nil {
-				return nil, false
-			}
-			if !null {
-				out = append(out, re)
-			}
+	for _, p := range cfg.Input.Excludes {
+		if p.Regexp == nil {
+			break
 		}
-		read = !v.cutShort
+		out = append(out, p.Regexp)
 	}
-	return out, read
+	return out, true
 }
+
+// maxConfigExcludesSize is the largest scenarigo.yaml read for its excludes.
+// The decoder formats each pattern with a walk over the whole file, with
+// terms that grow faster than the text (comment runs, nested merge keys): a
+// crafted file of 4 KiB takes it about 0.4 s, and one of 8 KiB 1.5 s.
+const maxConfigExcludesSize = 4 << 10
 
 // runnableLine returns the line of the first top-level schemaVersion key of
 // a scenario file: scenario/v1 or ytt/v1, not a configuration file or
-// another tool's YAML that also has a schemaVersion (a devfile). Only a key at the start of a line counts, so that an
-// indented one (in a block scalar or a nested mapping) does not. The text is
-// read line by line, so a file that does not parse still gets the lens.
+// another tool's YAML that also has a schemaVersion (a devfile). Only a key
+// at the start of a line counts, so that an indented one (in a block scalar
+// or a nested mapping) does not. The text is read line by line, so a file
+// that does not parse still gets the lens.
 func runnableLine(text string) (int, bool) {
 	for i, line := range strings.Split(text, "\n") {
 		value, ok := strings.CutPrefix(line, "schemaVersion:")
