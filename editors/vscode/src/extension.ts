@@ -1,4 +1,5 @@
 import { ChildProcess, spawn } from 'node:child_process';
+import * as fs from 'node:fs';
 import * as vscode from 'vscode';
 import {
   CloseAction,
@@ -6,6 +7,7 @@ import {
   ErrorHandler,
   LanguageClient,
   LanguageClientOptions,
+  State,
 } from 'vscode-languageclient/node';
 import { checkLspCommand, expandHome, findExecutable } from './server';
 
@@ -19,17 +21,36 @@ let client: LanguageClient | undefined;
 // client restarted.
 let processes: ChildProcess[] = [];
 
-// How long a server has to answer initialize. The tests shorten it.
+// How long a server process, the first one or a restarted one, has to
+// answer initialize. The tests shorten it.
 export const timeouts = { startMs: 30_000 };
 
-// end kills a server process that has not exited after a grace period, as
-// the client does with the processes it starts itself.
+const running = (p: ChildProcess): boolean => p.exitCode === null && p.signalCode === null;
+
+// end kills a server process that has not exited after a grace period. It
+// kills that process only, not processes it started: the client, with the
+// processes it starts itself, ends the whole tree.
 function end(p: ChildProcess, graceMs = 2000): void {
   setTimeout(() => {
-    if (p.exitCode === null && p.signalCode === null) {
+    if (running(p)) {
       p.kill('SIGKILL');
     }
   }, graceMs).unref?.();
+}
+
+// workingDir returns the first workspace folder when it is a directory on
+// disk, as the client chooses for the processes it starts: spawn fails in a
+// directory that does not exist.
+function workingDir(): string | undefined {
+  const uri = vscode.workspace.workspaceFolders?.[0]?.uri;
+  if (uri?.scheme !== 'file') {
+    return undefined;
+  }
+  try {
+    return fs.statSync(uri.fsPath).isDirectory() ? uri.fsPath : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 // One output channel for every client, so that restarts do not add more.
@@ -45,7 +66,7 @@ function enqueue(task: () => Promise<void>): Promise<void> {
 }
 
 // closableChannel wraps an output channel so that writes after dispose are
-// dropped: the client logs the exit of its server process once it has
+// dropped: the exit of a server process is logged once the client has
 // stopped, and VS Code's channels throw when written to after dispose.
 function closableChannel(channel: vscode.OutputChannel): vscode.OutputChannel {
   let closed = false;
@@ -121,37 +142,35 @@ async function startClient(): Promise<void> {
   // The extension starts the server process itself, so that it can end a
   // server that does not answer initialize: a client cannot be stopped
   // while it starts. The server uses stdio, and `scenarigo lsp` takes no
-  // --stdio flag. It runs in the first workspace folder, as the client's
-  // processes do.
-  const folder = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+  // --stdio flag.
   const serve = async (): Promise<ChildProcess> => {
-    const p = spawn(command, ['lsp'], { cwd: typeof folder === 'string' ? folder : undefined, windowsHide: true });
+    const p = spawn(command, ['lsp'], { cwd: workingDir(), windowsHide: true });
+    // A process of the current client that has not started in time, the
+    // first one or one the client restarted, is killed: one that has not
+    // answered initialize, or whose initialize failed. Node
+    // closes the input of a process that has exited, also when another
+    // process holds its output open, which closes the connection and fails
+    // the start or the restart.
+    const timer = setTimeout(() => {
+      if (client === started && started?.state !== State.Running && running(p)) {
+        output?.appendLine(`Scenarigo: the language server did not start within ${timeouts.startMs / 1000} seconds.`);
+        p.kill('SIGKILL');
+      }
+    }, timeouts.startMs);
     p.on('error', (err) => output?.appendLine(`Scenarigo: ${err.message}`));
+    p.on('exit', (code, signal) => {
+      clearTimeout(timer);
+      output?.appendLine(code !== null ? `Server process exited with code ${code}.` : `Server process exited with signal ${signal}.`);
+    });
     own.push(p);
     return p;
   };
   started = new LanguageClient('scenarigo', 'Scenarigo', serve, clientOptions);
   fallback = started.createDefaultErrorHandler();
   client = started;
-  const starting = started.start().then(
-    () => true,
-    () => false,
-  );
-  let timer: NodeJS.Timeout | undefined;
-  const timedOut = new Promise<undefined>((resolve) => {
-    timer = setTimeout(() => resolve(undefined), timeouts.startMs);
-  });
-  let ok = await Promise.race([starting, timedOut]);
-  clearTimeout(timer);
-  if (ok === undefined) {
-    // Node closes the input of a process that has exited, also when another
-    // process holds its output open, which closes the connection and fails
-    // the start.
-    output?.appendLine(`Scenarigo: the language server did not answer initialize within ${timeouts.startMs / 1000} seconds.`);
-    own.forEach((p) => p.kill('SIGKILL'));
-    ok = await starting;
-  }
-  if (!ok) {
+  try {
+    await started.start();
+  } catch {
     // The client has shown "couldn't create connection to server", with a
     // link to the output channel that holds the server's stderr, and does
     // not end a server that is still running.
@@ -170,7 +189,7 @@ async function stopClient(): Promise<void> {
   try {
     await (stopped.isRunning() ? stopped.stop() : stopped.dispose());
   } catch {
-    // A client whose start failed throws on stop and on dispose.
+    // A client whose start failed may throw on stop and on dispose.
   } finally {
     stoppedProcesses.forEach((p) => end(p));
   }

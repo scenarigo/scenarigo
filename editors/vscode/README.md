@@ -18,7 +18,7 @@ go install ./cmd/scenarigo
 |---|---|---|
 | `scenarigo.path` | `scenarigo` | The `scenarigo` binary: a name looked up in the `PATH`, or an absolute path (`~` and a leading `~/` are the home directory). Relative paths are not supported, also in the `PATH`. Changing it restarts the server. |
 
-Before starting the server, the extension runs `scenarigo lsp --help` to check that the binary has the command, and reports a binary that does not (a released scenarigo) once. A server that exits before it has answered `initialize`, or does not answer it within 30 seconds, is ended, reported once and not restarted; a server that crashes later is restarted a few times by the language client. The server's messages go to the **Scenarigo** output channel.
+Before starting the server, the extension runs `scenarigo lsp --help` to check that the binary has the command, and reports a binary that does not (a released scenarigo) once. A server that exits before it has answered `initialize`, or has not started within 30 seconds, is ended, reported once and not restarted, also when the language client restarted it; a server that crashes later is restarted a few times by the language client. The server's messages go to the **Scenarigo** output channel.
 
 ## Build and install locally
 
