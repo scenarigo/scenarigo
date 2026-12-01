@@ -176,6 +176,9 @@ func (s *Server) handleDidOpen(req *Request) {
 		return
 	}
 	s.docs.Open(params.TextDocument.URI, params.TextDocument.Version, params.TextDocument.Text)
+	// A scenarigo.yaml that is open makes its folder the folder of its
+	// documents, itself included, before it exists on disk.
+	s.useFolderOf(params.TextDocument.URI)
 	s.publishDiagnostics(params.TextDocument.URI)
 	s.publishDependentDiagnostics(params.TextDocument.URI)
 }
@@ -802,7 +805,12 @@ func (s *Server) templateVarDefinition(doc *document, params DefinitionParams) *
 // readConfigText returns the text of scenarigo.yaml and its URI.
 // It checks the document store first, then falls back to reading from disk.
 func (s *Server) readConfigText() (string, string, bool) {
-	rootPath := uriToPath(s.rootURI)
+	return s.readConfigTextAt(uriToPath(s.rootURI))
+}
+
+// readConfigTextAt returns the text and URI of the scenarigo.yaml of the
+// folder at rootPath, from the open buffer when there is one.
+func (s *Server) readConfigTextAt(rootPath string) (string, string, bool) {
 	if rootPath == "" {
 		return "", "", false
 	}

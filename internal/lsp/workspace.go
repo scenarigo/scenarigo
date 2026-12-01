@@ -2,13 +2,16 @@ package lsp
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 // Workspace folders and files changed on disk.
@@ -113,9 +116,20 @@ func (s *Server) folderOf(uri string) string {
 	return containing[0]
 }
 
+// configFolders returns the folders whose scenarigo.yaml documents can use:
+// the workspace folders, or the root a client gave alone.
+func (s *Server) configFolders() []string {
+	if len(s.folders) == 0 && s.rootURI != "" {
+		return []string{s.rootURI}
+	}
+	return s.folders
+}
+
 // includeRootOf returns the directory whose include index covers a path:
 // the outermost workspace folder that contains it, so that scenarios of an
-// outer folder that include a file of an inner one are found.
+// outer folder that include a file of an inner one are found. A path outside
+// every folder gets the folder of the request, which for a client that gave
+// rootUri alone is the root.
 func (s *Server) includeRootOf(path string) string {
 	containing := s.containingFolders(path)
 	if len(containing) > 0 {
@@ -210,20 +224,34 @@ func (s *Server) handleDidChangeWatchedFiles(req *Request) {
 	}
 	for _, change := range params.Changes {
 		path := filepath.Clean(uriToPath(change.URI))
-		switch filepath.Ext(path) {
-		case ".go":
-			s.forgetPluginSymbols(filepath.Dir(path))
-		case extYAML, extYML:
-			s.updateIncludeIndexes(path, change.Type == FileChangeTypeDeleted)
-		case ".proto":
-			// Republishing below is all a proto file change needs here.
-		default:
-			// A directory, created, moved or deleted with what it holds; other
-			// files that still exist do not matter.
-			info, err := os.Stat(path)
-			if err == nil && !info.IsDir() {
-				continue
+		info, err := os.Stat(path)
+		ext := filepath.Ext(path)
+		if err != nil && !isGone(err) {
+			// The path cannot be looked at, such as under a directory without
+			// search permission: a YAML file there cannot be read for its
+			// includes, and what the index holds under a directory stays.
+			if ext == extYAML || ext == extYML {
+				s.updateIncludeIndexes(path)
 			}
+			continue
+		}
+		file := err == nil && !info.IsDir()
+		switch {
+		case file && ext == ".go":
+			s.forgetPluginSymbols(filepath.Dir(path))
+		case ext == extYAML || ext == extYML:
+			if file {
+				s.updateIncludeIndexes(path)
+				break
+			}
+			// A YAML file that is gone, or a directory whose name ends like
+			// one: what lies under the path goes too.
+			s.reindexDirectory(path, err == nil)
+		case file:
+			// Other files that still exist do not matter; republishing below
+			// is all a proto file needs here.
+		default:
+			// A directory, created, moved or deleted with what it holds.
 			s.forgetPluginSymbols(path)
 			s.reindexDirectory(path, err == nil)
 		}
@@ -245,6 +273,9 @@ func (s *Server) handleDidChangeWorkspaceFolders(req *Request) {
 		if !slices.ContainsFunc(s.folders, func(uri string) bool { return folderPath(uri) == folderPath(f.URI) }) {
 			s.folders = append(s.folders, f.URI)
 		}
+		// The walk of an outer folder goes through the directories it leaves
+		// out only towards the folders known when it ran.
+		s.forgetIncludeIndexesCovering(folderPath(f.URI))
 	}
 	s.rootOnly = false
 	if len(params.Event.Added)+len(params.Event.Removed) > 0 {
@@ -266,26 +297,28 @@ func (s *Server) forgetPluginSymbols(dir string) {
 }
 
 // updateIncludeIndexes updates the include indexes that cover a YAML file
-// changed on disk.
-func (s *Server) updateIncludeIndexes(path string, deleted bool) {
+// changed on disk, except those whose walk skips its directory.
+func (s *Server) updateIncludeIndexes(path string) {
 	s.includeIndexMu.Lock()
 	defer s.includeIndexMu.Unlock()
 	for root, idx := range s.includeIndexes {
-		if !pathWithin(path, root) {
-			continue
+		if pathWithin(path, root) && !s.walkSkips(root, filepath.Dir(path)) {
+			idx.readFile(path)
 		}
-		data, ok := readScannedFile(path)
-		if deleted || !ok {
-			idx.set(path, nil)
-			continue
-		}
-		idx.setText(path, string(data))
 	}
+}
+
+// isGone reports whether an error from looking at a path says nothing is
+// there: the path does not exist, or a directory on it is now a file.
+func isGone(err error) bool {
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)
 }
 
 // reindexDirectory updates the include indexes for a directory that
 // appeared (exists) or a path that is gone: the entries under it are
-// dropped, and the YAML files of an existing directory are read again.
+// dropped, and an existing directory is walked again as the walk of the
+// index would: a directory it leaves out only for the workspace folders
+// under it.
 func (s *Server) reindexDirectory(dir string, exists bool) {
 	s.includeIndexMu.Lock()
 	defer s.includeIndexMu.Unlock()
@@ -301,8 +334,28 @@ func (s *Server) reindexDirectory(dir string, exists bool) {
 				idx.set(p, nil)
 			}
 		}
-		if exists {
-			sub := s.buildIncludeIndex(dir)
+		for p := range idx.unreadable {
+			if pathWithin(p, dir) {
+				delete(idx.unreadable, p)
+			}
+		}
+		if !exists {
+			continue
+		}
+		walks := []string{dir}
+		if s.walkSkips(root, dir) {
+			walks = nil
+			for _, f := range s.folders {
+				if p := folderPath(f); p != dir && pathWithin(p, dir) && !slices.ContainsFunc(s.folders, func(g string) bool {
+					q := folderPath(g)
+					return q != p && q != dir && pathWithin(q, dir) && pathWithin(p, q)
+				}) {
+					walks = append(walks, p)
+				}
+			}
+		}
+		for _, w := range walks {
+			sub := s.buildIncludeIndex(w)
 			maps.Copy(idx.includes, sub.includes)
 			idx.partial = idx.partial || sub.partial
 		}
