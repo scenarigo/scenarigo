@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -1372,7 +1373,7 @@ func TestEditorSession_WatchedDirectories(t *testing.T) {
 }
 
 // TestEditorSession_EmptyMethod checks that a request with an empty method
-// still gets an error, while the client's answers get none.
+// still gets an error.
 func TestEditorSession_EmptyMethod(t *testing.T) {
 	client := newRunningTestClient(t)
 	client.sendRaw(`{"jsonrpc":"2.0","id":7,"method":""}`)
@@ -1421,6 +1422,485 @@ func TestEditorSession_WatchedPaths(t *testing.T) {
 		got, _ := client.sync(2)
 		if p := got[child]; len(p.Diagnostics) != 0 {
 			t.Errorf("expected the scenario of the new directory to include the file, got %v", p)
+		}
+	})
+}
+
+// TestEditorSession_WatchedFileEdges checks the watched-file events and
+// folders whose handling could leave a rename or the diagnostics with the
+// wrong includes or the wrong scenarigo.yaml.
+func TestEditorSession_WatchedFileEdges(t *testing.T) {
+	child := "schemaVersion: scenario/v1\nvars:\n  user: 1\nsteps:\n  - protocol: grpc\n    request:\n      client: '{{plugins.p.Client}}'\n      method: '{{vars.user}}'\n"
+	open := func(client *testClient, id int, uri, text string) map[string]PublishDiagnosticsParams {
+		t.Helper()
+		client.sendNotification("textDocument/didOpen", DidOpenTextDocumentParams{TextDocument: TextDocumentItem{URI: uri, LanguageID: "yaml", Version: 1, Text: text}})
+		got, _ := client.sync(id)
+		return got
+	}
+	renameError := func(client *testClient, id int, uri string) string {
+		t.Helper()
+		_, err := client.rename(id, uri, 2, 2, "account")
+		if err == nil {
+			return ""
+		}
+		return err.Message
+	}
+
+	t.Run("an includer on disk that cannot be read", func(t *testing.T) {
+		root, file := newWorkspace(t)
+		parent := uriToPath(file("parent.yaml"))
+		writeFile(t, parent, "schemaVersion: scenario/v1\nsteps:\n  - include: child.yaml\n")
+		client := newRunningTestClient(t)
+		client.initialize(1, root)
+		open(client, 2, file("child.yaml"), child)
+		if msg := renameError(client, 3, file("child.yaml")); !strings.Contains(msg, "parent.yaml includes this scenario") {
+			t.Fatalf("expected the includer to refuse the rename, got %q", msg)
+		}
+
+		// A merge conflict: the file still includes the scenario.
+		writeFile(t, parent, "schemaVersion: scenario/v1\nsteps:\n<<<<<<< HEAD\n  - include: child.yaml\n=======\n  - include: other.yaml\n>>>>>>> theirs\n")
+		client.watchedFilesChanged(FileEvent{URI: pathToURI(parent), Type: FileChangeTypeChanged})
+		client.sync(4)
+		if msg := renameError(client, 5, file("child.yaml")); !strings.Contains(msg, "could not be fully searched") {
+			t.Errorf("expected an unreadable includer to refuse the rename, got %q", msg)
+		}
+
+		writeFile(t, parent, "schemaVersion: scenario/v1\nsteps:\n  - include: other.yaml\n")
+		client.watchedFilesChanged(FileEvent{URI: pathToURI(parent), Type: FileChangeTypeChanged})
+		client.sync(6)
+		if msg := renameError(client, 7, file("child.yaml")); msg != "" {
+			t.Errorf("expected the rename once the includer reads again, got %q", msg)
+		}
+	})
+
+	t.Run("an includer closed over a file that cannot be read", func(t *testing.T) {
+		root, file := newWorkspace(t)
+		parent := file("parent.yaml")
+		client := newRunningTestClient(t)
+		client.initialize(1, root)
+		open(client, 2, file("child.yaml"), child)
+		open(client, 3, parent, "schemaVersion: scenario/v1\nsteps:\n  - include: child.yaml\n")
+		writeFile(t, uriToPath(parent), "schemaVersion: scenario/v1\nsteps: [\n  - include: child.yaml\n")
+		client.sendNotification("textDocument/didClose", DidCloseTextDocumentParams{TextDocument: TextDocumentIdentifier{URI: parent}})
+		client.sync(4)
+		if msg := renameError(client, 5, file("child.yaml")); !strings.Contains(msg, "could not be fully searched") {
+			t.Errorf("expected an unreadable includer to refuse the rename, got %q", msg)
+		}
+	})
+
+	t.Run("ytt enabled in an outer folder", func(t *testing.T) {
+		a := t.TempDir()
+		b := filepath.Join(a, "b")
+		writeFile(t, filepath.Join(a, "scenarigo.yaml"), "schemaVersion: config/v1\ninput:\n  yaml:\n    ytt:\n      enabled: true\n")
+		writeFile(t, filepath.Join(b, "scenarigo.yaml"), "schemaVersion: config/v1\n")
+		client := newRunningTestClient(t)
+		client.initializeWith(1, InitializeParams{WorkspaceFolders: []WorkspaceFolder{{URI: pathToURI(a), Name: "a"}, {URI: pathToURI(b), Name: "b"}}})
+		uri := pathToURI(filepath.Join(b, "s.yaml"))
+		open(client, 2, uri, child)
+		if msg := renameError(client, 3, uri); !strings.Contains(msg, "enables ytt") {
+			t.Errorf("expected the ytt of the outer folder to refuse the rename, got %q", msg)
+		}
+	})
+
+	t.Run("an inner scenarigo.yaml open and never saved", func(t *testing.T) {
+		ws := t.TempDir()
+		sub := filepath.Join(ws, "sub")
+		writeFile(t, filepath.Join(ws, "scenarigo.yaml"), "schemaVersion: config/v1\nvars:\n  host: outer\n")
+		client := newRunningTestClient(t)
+		client.initializeWith(1, InitializeParams{WorkspaceFolders: []WorkspaceFolder{{URI: pathToURI(ws), Name: "ws"}, {URI: pathToURI(sub), Name: "sub"}}})
+		scenario := pathToURI(filepath.Join(sub, "s.yaml"))
+		got := open(client, 2, scenario, "schemaVersion: scenario/v1\nvars:\n  a: '{{vars.inner}}'\n")
+		if len(got[scenario].Diagnostics) != 1 {
+			t.Fatalf("expected the undefined vars.inner, got %v", got)
+		}
+
+		config := pathToURI(filepath.Join(sub, "scenarigo.yaml"))
+		got = open(client, 3, config, "schemaVersion: config/v1\nvars:\n  inner: 1\n  copy: '{{vars.inner}}'\n")
+		if p := got[config]; len(p.Diagnostics) != 0 {
+			t.Errorf("expected the open scenarigo.yaml to be checked with itself, got %v", diagMessages(p.Diagnostics))
+		}
+		if p, ok := got[scenario]; !ok || len(p.Diagnostics) != 0 {
+			t.Errorf("expected %s again with the open scenarigo.yaml, got %v", scenario, got)
+		}
+
+		client.sendNotification("textDocument/didClose", DidCloseTextDocumentParams{TextDocument: TextDocumentIdentifier{URI: config}})
+		got, _ = client.sync(4)
+		if p, ok := got[scenario]; !ok || len(p.Diagnostics) != 1 {
+			t.Errorf("expected %s again without the closed scenarigo.yaml, got %v", scenario, got)
+		}
+	})
+
+	t.Run("a deleted directory named like a YAML file", func(t *testing.T) {
+		root, file := newWorkspace(t)
+		dir := uriToPath(file("flows.yaml"))
+		writeFile(t, filepath.Join(dir, "parent.yaml"), "schemaVersion: scenario/v1\nplugins:\n  p: p.so\nsteps:\n  - include: ../child.yaml\n")
+		client := newRunningTestClient(t)
+		client.initialize(1, root)
+		got := open(client, 2, file("child.yaml"), child)
+		if p := got[file("child.yaml")]; len(p.Diagnostics) != 0 {
+			t.Fatalf("expected the includer to declare the plugin, got %v", diagMessages(p.Diagnostics))
+		}
+		if err := os.RemoveAll(dir); err != nil {
+			t.Fatal(err)
+		}
+		client.watchedFilesChanged(FileEvent{URI: pathToURI(dir), Type: FileChangeTypeDeleted})
+		got, _ = client.sync(3)
+		if p := got[file("child.yaml")]; len(p.Diagnostics) != 1 {
+			t.Errorf("expected the undeclared plugin once the directory is gone, got %v", p)
+		}
+	})
+
+	t.Run("directories the walk skips", func(t *testing.T) {
+		root, file := newWorkspace(t)
+		client := newRunningTestClient(t)
+		client.initialize(1, root)
+		got := open(client, 2, file("child.yaml"), child)
+		if p := got[file("child.yaml")]; len(p.Diagnostics) != 1 {
+			t.Fatalf("expected the undeclared plugin, got %v", diagMessages(p.Diagnostics))
+		}
+		includer := "schemaVersion: scenario/v1\nplugins:\n  p: p.so\nsteps:\n  - include: ../../child.yaml\n"
+		for i, dir := range []string{"node_modules", "vendor", ".hidden"} {
+			path := filepath.Join(uriToPath(root), dir, "pkg", "parent.yaml")
+			writeFile(t, path, includer)
+			client.watchedFilesChanged(FileEvent{URI: pathToURI(filepath.Dir(filepath.Dir(path))), Type: FileChangeTypeCreated}, FileEvent{URI: pathToURI(path), Type: FileChangeTypeChanged})
+			got, _ = client.sync(3 + i)
+			if p := got[file("child.yaml")]; len(p.Diagnostics) != 1 {
+				t.Errorf("%s: expected a scenario there not to be seen, got %v", dir, p)
+			}
+		}
+	})
+
+	t.Run("an included scenario published with its own folder", func(t *testing.T) {
+		ws := t.TempDir()
+		sub := filepath.Join(ws, "sub")
+		writeFile(t, filepath.Join(ws, "scenarigo.yaml"), "schemaVersion: config/v1\nvars:\n  host: outer\n")
+		writeFile(t, filepath.Join(sub, "scenarigo.yaml"), "schemaVersion: config/v1\nvars:\n  other: 1\n")
+		client := newRunningTestClient(t)
+		client.initializeWith(1, InitializeParams{WorkspaceFolders: []WorkspaceFolder{{URI: pathToURI(ws), Name: "ws"}, {URI: pathToURI(sub), Name: "sub"}}})
+		included := pathToURI(filepath.Join(sub, "child.yaml"))
+		open(client, 2, included, "schemaVersion: scenario/v1\nvars:\n  a: '{{vars.other}}'\n")
+		got := open(client, 3, pathToURI(filepath.Join(ws, "main.yaml")), "schemaVersion: scenario/v1\nsteps:\n  - include: sub/child.yaml\n")
+		if p, ok := got[included]; !ok || len(p.Diagnostics) != 0 {
+			t.Errorf("expected %s again with the scenarigo.yaml of its folder, got %v", included, got)
+		}
+	})
+
+	t.Run("an open includer that does not parse", func(t *testing.T) {
+		root, file := newWorkspace(t)
+		parent := file("parent.yaml")
+		writeFile(t, uriToPath(parent), "schemaVersion: scenario/v1\nsteps:\n  - include: child.yaml\n")
+		client := newRunningTestClient(t)
+		client.initialize(1, root)
+		open(client, 2, file("child.yaml"), child)
+		open(client, 3, parent, "schemaVersion: scenario/v1\nsteps:\n<<<<<<< HEAD\n  - include: child.yaml\n=======\n  - include: other.yaml\n>>>>>>> theirs\n")
+		if msg := renameError(client, 4, file("child.yaml")); !strings.Contains(msg, "could not be fully searched") {
+			t.Errorf("expected an includer open with a conflict to refuse the rename, got %q", msg)
+		}
+
+		change := func(id, version int, text string) {
+			t.Helper()
+			client.sendNotification("textDocument/didChange", DidChangeTextDocumentParams{
+				TextDocument:   VersionedTextDocumentIdentifier{TextDocumentIdentifier: TextDocumentIdentifier{URI: parent}, Version: version},
+				ContentChanges: []TextDocumentContentChangeEvent{{Text: text}},
+			})
+			client.sync(id)
+		}
+		change(5, 2, "schemaVersion: scenario/v1\nsteps:\n  - include: other.yaml\n")
+		if msg := renameError(client, 6, file("child.yaml")); msg != "" {
+			t.Errorf("expected the rename once the includer parses without the include, got %q", msg)
+		}
+		// The last parse of the buffer does not include the scenario; its text may.
+		change(7, 3, "schemaVersion: scenario/v1\nsteps: [\n  - include: child.yaml\n")
+		if msg := renameError(client, 8, file("child.yaml")); !strings.Contains(msg, "could not be fully searched") {
+			t.Errorf("expected an includer edited into text that does not parse to refuse the rename, got %q", msg)
+		}
+	})
+
+	t.Run("an includer that never was on disk", func(t *testing.T) {
+		root, file := newWorkspace(t)
+		parent := file("parent.yaml")
+		client := newRunningTestClient(t)
+		client.initialize(1, root)
+		open(client, 2, file("child.yaml"), child)
+		open(client, 3, parent, "schemaVersion: scenario/v1\nsteps:\n  - include: child.yaml\n")
+		if msg := renameError(client, 4, file("child.yaml")); !strings.Contains(msg, "parent.yaml includes this scenario") {
+			t.Fatalf("expected the open includer to refuse the rename, got %q", msg)
+		}
+		client.sendNotification("textDocument/didClose", DidCloseTextDocumentParams{TextDocument: TextDocumentIdentifier{URI: parent}})
+		client.sync(5)
+		if msg := renameError(client, 6, file("child.yaml")); msg != "" {
+			t.Errorf("expected the rename once the includer is gone, got %q", msg)
+		}
+	})
+
+	t.Run("a deleted directory that held an unreadable includer", func(t *testing.T) {
+		root, file := newWorkspace(t)
+		dir := uriToPath(file("flows"))
+		parent := filepath.Join(dir, "parent.yaml")
+		writeFile(t, parent, "schemaVersion: scenario/v1\nsteps:\n  - include: ../child.yaml\n")
+		client := newRunningTestClient(t)
+		client.initialize(1, root)
+		open(client, 2, file("child.yaml"), child)
+		writeFile(t, parent, "schemaVersion: scenario/v1\nsteps: [\n  - include: ../child.yaml\n")
+		client.watchedFilesChanged(FileEvent{URI: pathToURI(parent), Type: FileChangeTypeChanged})
+		client.sync(3)
+		if msg := renameError(client, 4, file("child.yaml")); !strings.Contains(msg, "could not be fully searched") {
+			t.Fatalf("expected the unreadable includer to refuse the rename, got %q", msg)
+		}
+		if err := os.RemoveAll(dir); err != nil {
+			t.Fatal(err)
+		}
+		client.watchedFilesChanged(FileEvent{URI: pathToURI(dir), Type: FileChangeTypeDeleted})
+		client.sync(5)
+		if msg := renameError(client, 6, file("child.yaml")); msg != "" {
+			t.Errorf("expected the rename once the directory is gone, got %q", msg)
+		}
+	})
+
+	t.Run("a workspace folder with a name the walk skips", func(t *testing.T) {
+		ws := t.TempDir()
+		for _, name := range []string{"vendor", ".e2e"} {
+			inner := filepath.Join(ws, name)
+			writeFile(t, filepath.Join(inner, "parent.yaml"), "schemaVersion: scenario/v1\nsteps:\n  - include: child.yaml\n")
+			client := newRunningTestClient(t)
+			client.initializeWith(1, InitializeParams{WorkspaceFolders: []WorkspaceFolder{{URI: pathToURI(ws), Name: "ws"}, {URI: pathToURI(inner), Name: name}}})
+			uri := pathToURI(filepath.Join(inner, "child.yaml"))
+			open(client, 2, uri, child)
+			if msg := renameError(client, 3, uri); !strings.Contains(msg, "parent.yaml includes this scenario") {
+				t.Errorf("%s: expected the includer in the folder to refuse the rename, got %q", name, msg)
+			}
+		}
+	})
+
+	t.Run("a directory the walk skips that holds a workspace folder", func(t *testing.T) {
+		ws := t.TempDir()
+		inner := filepath.Join(ws, "vendor", "x")
+		// As for a workspace of the outer folder alone, the scenarios of the
+		// vendor directory itself are not searched.
+		writeFile(t, filepath.Join(ws, "vendor", "parent.yaml"), "schemaVersion: scenario/v1\nsteps:\n  - include: x/child.yaml\n")
+		writeFile(t, filepath.Join(inner, "parent.yaml"), "schemaVersion: scenario/v1\nsteps:\n  - include: child.yaml\n")
+		client := newRunningTestClient(t)
+		client.initializeWith(1, InitializeParams{WorkspaceFolders: []WorkspaceFolder{{URI: pathToURI(ws), Name: "ws"}, {URI: pathToURI(inner), Name: "x"}}})
+		uri := pathToURI(filepath.Join(inner, "child.yaml"))
+		open(client, 2, uri, child)
+		msg := renameError(client, 3, uri)
+		if msg != "cannot rename vars.user: parent.yaml includes this scenario and can refer to its vars" {
+			t.Errorf("expected only the includer in the folder to refuse the rename, got %q", msg)
+		}
+	})
+
+	t.Run("a file that does not parse closed in a directory the walk skips", func(t *testing.T) {
+		root, file := newWorkspace(t)
+		client := newRunningTestClient(t)
+		client.initialize(1, root)
+		open(client, 2, file("child.yaml"), child)
+		helm := file(".helm/templates/cm.yaml")
+		text := "data: {{- include \"x\" . }}\n  a: [\n"
+		writeFile(t, uriToPath(helm), text)
+		open(client, 3, helm, text)
+		if msg := renameError(client, 30, file("child.yaml")); msg != "" {
+			t.Errorf("expected the rename while the file is open, got %q", msg)
+		}
+		client.sendNotification("textDocument/didClose", DidCloseTextDocumentParams{TextDocument: TextDocumentIdentifier{URI: helm}})
+		client.sync(4)
+		if msg := renameError(client, 5, file("child.yaml")); msg != "" {
+			t.Errorf("expected the rename once the file is closed, got %q", msg)
+		}
+	})
+
+	t.Run("a YAML file under a directory that cannot be searched", func(t *testing.T) {
+		if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+			t.Skip("needs a directory permission that the user cannot bypass")
+		}
+		root, file := newWorkspace(t)
+		dir := uriToPath(file("flows"))
+		parent := filepath.Join(dir, "parent.yaml")
+		writeFile(t, parent, "schemaVersion: scenario/v1\nsteps:\n  - include: ../child.yaml\n")
+		client := newRunningTestClient(t)
+		client.initialize(1, root)
+		open(client, 2, file("child.yaml"), child)
+		if err := os.Chmod(dir, 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+		client.watchedFilesChanged(FileEvent{URI: pathToURI(parent), Type: FileChangeTypeChanged})
+		client.sync(3)
+		if msg := renameError(client, 4, file("child.yaml")); !strings.Contains(msg, "could not be fully searched") {
+			t.Errorf("expected an includer that cannot be looked at to refuse the rename, got %q", msg)
+		}
+	})
+
+	t.Run("a document outside the root with a scenarigo.yaml open", func(t *testing.T) {
+		root, file := newWorkspace(t)
+		client := newRunningTestClient(t)
+		client.initialize(1, root)
+		outside := pathToURI(filepath.Join(t.TempDir(), "s.yaml"))
+		got := open(client, 2, outside, "schemaVersion: scenario/v1\nvars:\n  a: '{{vars.inner}}'\n")
+		if len(got[outside].Diagnostics) != 1 {
+			t.Fatalf("expected the undefined vars.inner, got %v", got)
+		}
+		got = open(client, 3, file("scenarigo.yaml"), "schemaVersion: config/v1\nvars:\n  inner: 1\n")
+		if p, ok := got[outside]; !ok || len(p.Diagnostics) != 0 {
+			t.Errorf("expected %s again with the scenarigo.yaml of the root, got %v", outside, got)
+		}
+	})
+
+	t.Run("a skipped directory that holds a workspace folder moved away and back", func(t *testing.T) {
+		ws := t.TempDir()
+		vendor := filepath.Join(ws, "vendor")
+		inner := filepath.Join(vendor, "x")
+		writeFile(t, filepath.Join(inner, "parent.yaml"), "schemaVersion: scenario/v1\nsteps:\n  - include: child.yaml\n")
+		client := newRunningTestClient(t)
+		client.initializeWith(1, InitializeParams{WorkspaceFolders: []WorkspaceFolder{{URI: pathToURI(ws), Name: "ws"}, {URI: pathToURI(inner), Name: "x"}}})
+		uri := pathToURI(filepath.Join(inner, "child.yaml"))
+		open(client, 2, uri, child)
+		moved := filepath.Join(ws, "vendor.bak")
+		for i, step := range [][2]string{{vendor, moved}, {moved, vendor}} {
+			if err := os.Rename(step[0], step[1]); err != nil {
+				t.Fatal(err)
+			}
+			client.watchedFilesChanged(FileEvent{URI: pathToURI(step[0]), Type: FileChangeTypeDeleted}, FileEvent{URI: pathToURI(step[1]), Type: FileChangeTypeCreated})
+			client.sync(3 + i)
+		}
+		if msg := renameError(client, 5, uri); !strings.Contains(msg, "parent.yaml includes this scenario") {
+			t.Errorf("expected the includer in the folder to refuse the rename again, got %q", msg)
+		}
+	})
+
+	t.Run("a workspace folder added in a directory the walk skips", func(t *testing.T) {
+		ws := t.TempDir()
+		inner := filepath.Join(ws, ".x", "y")
+		writeFile(t, filepath.Join(inner, "parent.yaml"), "schemaVersion: scenario/v1\nsteps:\n  - include: ../../child.yaml\n")
+		client := newRunningTestClient(t)
+		client.initializeWith(1, InitializeParams{WorkspaceFolders: []WorkspaceFolder{{URI: pathToURI(ws), Name: "ws"}}})
+		uri := pathToURI(filepath.Join(ws, "child.yaml"))
+		open(client, 2, uri, child)
+		if msg := renameError(client, 3, uri); msg != "" {
+			t.Fatalf("expected the rename without includers, got %q", msg)
+		}
+		client.sendNotification("workspace/didChangeWorkspaceFolders", DidChangeWorkspaceFoldersParams{Event: WorkspaceFoldersChangeEvent{Added: []WorkspaceFolder{{URI: pathToURI(inner), Name: "y"}}}})
+		client.sync(4)
+		if msg := renameError(client, 5, uri); !strings.Contains(msg, "parent.yaml includes this scenario") {
+			t.Errorf("expected the includer in the added folder to refuse the rename, got %q", msg)
+		}
+	})
+
+	t.Run("events and buffers in a workspace folder with a name the walk skips", func(t *testing.T) {
+		ws := t.TempDir()
+		vendor := filepath.Join(ws, "vendor")
+		writeFile(t, filepath.Join(vendor, "child.yaml"), child)
+		client := newRunningTestClient(t)
+		client.initializeWith(1, InitializeParams{WorkspaceFolders: []WorkspaceFolder{{URI: pathToURI(ws), Name: "ws"}, {URI: pathToURI(vendor), Name: "vendor"}}})
+		uri := pathToURI(filepath.Join(vendor, "child.yaml"))
+		open(client, 2, uri, child)
+		if msg := renameError(client, 3, uri); msg != "" {
+			t.Fatalf("expected the rename without includers, got %q", msg)
+		}
+		includer := "schemaVersion: scenario/v1\nsteps:\n  - include: ../child.yaml\n"
+
+		parent := filepath.Join(vendor, "parent.yaml")
+		writeFile(t, parent, "schemaVersion: scenario/v1\nsteps:\n  - include: child.yaml\n")
+		client.watchedFilesChanged(FileEvent{URI: pathToURI(parent), Type: FileChangeTypeChanged})
+		client.sync(4)
+		if msg := renameError(client, 5, uri); !strings.Contains(msg, "parent.yaml includes this scenario") {
+			t.Errorf("changed file: expected the includer to refuse the rename, got %q", msg)
+		}
+		if err := os.Remove(parent); err != nil {
+			t.Fatal(err)
+		}
+		client.watchedFilesChanged(FileEvent{URI: pathToURI(parent), Type: FileChangeTypeDeleted})
+		client.sync(6)
+
+		flows := filepath.Join(vendor, "flows")
+		writeFile(t, filepath.Join(flows, "flow.yaml"), includer)
+		client.watchedFilesChanged(FileEvent{URI: pathToURI(flows), Type: FileChangeTypeCreated})
+		client.sync(7)
+		if msg := renameError(client, 8, uri); !strings.Contains(msg, "flow.yaml includes this scenario") {
+			t.Errorf("created directory: expected the includer to refuse the rename, got %q", msg)
+		}
+		if err := os.RemoveAll(flows); err != nil {
+			t.Fatal(err)
+		}
+		client.watchedFilesChanged(FileEvent{URI: pathToURI(flows), Type: FileChangeTypeDeleted})
+		client.sync(9)
+
+		closed := pathToURI(filepath.Join(vendor, "flows2", "closed.yaml"))
+		writeFile(t, uriToPath(closed), includer)
+		open(client, 10, closed, includer)
+		client.sendNotification("textDocument/didClose", DidCloseTextDocumentParams{TextDocument: TextDocumentIdentifier{URI: closed}})
+		client.sync(11)
+		if msg := renameError(client, 12, uri); !strings.Contains(msg, "closed.yaml includes this scenario") {
+			t.Errorf("closed buffer: expected the includer on disk to refuse the rename, got %q", msg)
+		}
+	})
+
+	t.Run("an open buffer that does not parse and mentions no include", func(t *testing.T) {
+		root, file := newWorkspace(t)
+		client := newRunningTestClient(t)
+		client.initialize(1, root)
+		open(client, 2, file("child.yaml"), child)
+		open(client, 3, file("other.yaml"), "schemaVersion: scenario/v1\nsteps: [\n")
+		if msg := renameError(client, 4, file("child.yaml")); msg != "" {
+			t.Errorf("expected the rename, got %q", msg)
+		}
+	})
+
+	t.Run("an includer closed in a directory the walk skips", func(t *testing.T) {
+		root, file := newWorkspace(t)
+		parent := file("node_modules/pkg/parent.yaml")
+		text := "schemaVersion: scenario/v1\nsteps:\n  - include: ../../child.yaml\n"
+		writeFile(t, uriToPath(parent), text)
+		client := newRunningTestClient(t)
+		client.initialize(1, root)
+		open(client, 2, file("child.yaml"), child)
+		open(client, 3, parent, text)
+		if msg := renameError(client, 4, file("child.yaml")); !strings.Contains(msg, "parent.yaml includes this scenario") {
+			t.Fatalf("expected the open includer to refuse the rename, got %q", msg)
+		}
+		client.sendNotification("textDocument/didClose", DidCloseTextDocumentParams{TextDocument: TextDocumentIdentifier{URI: parent}})
+		client.sync(5)
+		if msg := renameError(client, 6, file("child.yaml")); msg != "" {
+			t.Errorf("expected the rename once the includer is closed, as the walk leaves it out, got %q", msg)
+		}
+	})
+
+	t.Run("a directory under a directory that cannot be searched", func(t *testing.T) {
+		if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+			t.Skip("needs a directory permission that the user cannot bypass")
+		}
+		root, file := newWorkspace(t)
+		a := uriToPath(file("a"))
+		writeFile(t, filepath.Join(a, "flows", "parent.yaml"), "schemaVersion: scenario/v1\nsteps:\n  - include: ../../child.yaml\n")
+		client := newRunningTestClient(t)
+		client.initialize(1, root)
+		open(client, 2, file("child.yaml"), child)
+		if err := os.Chmod(a, 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(a, 0o755) })
+		client.watchedFilesChanged(FileEvent{URI: pathToURI(filepath.Join(a, "flows")), Type: FileChangeTypeDeleted})
+		client.sync(3)
+		if msg := renameError(client, 4, file("child.yaml")); !strings.Contains(msg, "parent.yaml includes this scenario") {
+			t.Errorf("expected what the index held there to stay, got %q", msg)
+		}
+	})
+
+	t.Run("a directory replaced by a file", func(t *testing.T) {
+		root, file := newWorkspace(t)
+		flows := uriToPath(file("flows"))
+		parent := filepath.Join(flows, "parent.yaml")
+		writeFile(t, parent, "schemaVersion: scenario/v1\nsteps:\n  - include: ../child.yaml\n")
+		client := newRunningTestClient(t)
+		client.initialize(1, root)
+		open(client, 2, file("child.yaml"), child)
+		if err := os.RemoveAll(flows); err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, flows, "not a directory\n")
+		client.watchedFilesChanged(FileEvent{URI: pathToURI(parent), Type: FileChangeTypeDeleted}, FileEvent{URI: pathToURI(flows), Type: FileChangeTypeCreated})
+		client.sync(3)
+		if msg := renameError(client, 4, file("child.yaml")); msg != "" {
+			t.Errorf("expected the rename once the includer is gone, got %q", msg)
 		}
 	})
 }

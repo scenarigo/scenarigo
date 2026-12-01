@@ -1,6 +1,7 @@
 package lsp
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/goccy/go-yaml/ast"
@@ -47,15 +48,34 @@ const (
 	yttUnknown
 )
 
-// configYTT reads scenarigo.yaml of the workspace for ytt. While ytt is
+// configYTT reads for ytt the scenarigo.yaml of every workspace folder that
+// contains the file at path, and of the folder of the request. While ytt is
 // enabled, the default files and the overlays a ytt/v1 document lists can
-// change a scenario without annotations.
-func (s *Server) configYTT() configYTT {
-	text, _, ok := s.readConfigText()
-	if !ok {
-		return yttDisabled
+// change a scenario without annotations, also one of an inner folder that
+// uses another scenarigo.yaml.
+func (s *Server) configYTT(path string) configYTT {
+	roots := []string{}
+	for _, f := range s.containingFolders(path) {
+		roots = append(roots, folderPath(f))
 	}
-	return configYTTOf(text)
+	if r := folderPath(s.rootURI); r != "" && !slices.Contains(roots, r) {
+		roots = append(roots, r)
+	}
+	read := yttDisabled
+	for _, root := range roots {
+		text, _, ok := s.readConfigTextAt(root)
+		if !ok {
+			continue
+		}
+		switch configYTTOf(text) {
+		case yttEnabled:
+			return yttEnabled
+		case yttUnknown:
+			read = yttUnknown
+		case yttDisabled:
+		}
+	}
+	return read
 }
 
 // configYTTOf reads the text of a scenarigo.yaml for ytt, with the parser and
