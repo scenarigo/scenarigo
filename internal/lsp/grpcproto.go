@@ -56,12 +56,14 @@ type protoCacheEntry struct {
 }
 
 // protoLookup finds the compiled proto files of the gRPC steps of one
-// request: scenarigo.yaml is read once, and each cached compilation is
-// checked once.
+// request: scenarigo.yaml is read once, each cached compilation is checked
+// once, and the options of all the steps share one budget of resolved
+// values.
 type protoLookup struct {
 	s        *Server
 	config   func() *grpc.Option
 	compiled map[string]grpcproto.FileDescriptors
+	budget   int
 }
 
 func (s *Server) newProtoLookup() *protoLookup {
@@ -69,6 +71,7 @@ func (s *Server) newProtoLookup() *protoLookup {
 		s:        s,
 		config:   sync.OnceValue(s.grpcConfigOptions),
 		compiled: map[string]grpcproto.FileDescriptors{},
+		budget:   maxResolvedValues,
 	}
 }
 
@@ -87,7 +90,7 @@ func (l *protoLookup) step(doc *document, v *yamlView, step ast.Node) grpcproto.
 	opts := &grpc.RequestOptions{}
 	if node := v.entryValue(request, "options"); node != nil {
 		var stepOpts grpc.RequestOptions
-		if err := decodeResolved(v, node, &stepOpts); err != nil {
+		if err := decodeResolved(v, node, &stepOpts, &l.budget); err != nil {
 			return nil
 		}
 		if err := mergo.Merge(opts, &stepOpts); err != nil {
@@ -154,8 +157,9 @@ func rootRelative(root string, files []string) ([]string, []string) {
 }
 
 // maxResolvedValues bounds the values that resolving the aliases of the
-// options may produce: a few lines of nested aliases would otherwise expand
-// to millions of values on every keystroke.
+// options may produce in one request: a few lines of nested aliases would
+// otherwise expand to millions of values on every keystroke, and many steps
+// can share one alias.
 const maxResolvedValues = 100_000
 
 var errTooManyValues = errors.New("the aliases expand to too many values")
@@ -163,9 +167,10 @@ var errTooManyValues = errors.New("the aliases expand to too many values")
 // decodeResolved decodes a YAML node into out as the loader reads it:
 // aliases resolve as the view resolves them, and merge keys, tags and block
 // scalars read as at run time. yaml.NodeToValue alone does not resolve
-// aliases whose anchor is outside the node.
-func decodeResolved(v *yamlView, node ast.Node, out any) error {
-	r := &resolver{view: v, budget: maxResolvedValues}
+// aliases whose anchor is outside the node. The values it resolves are taken
+// from budget.
+func decodeResolved(v *yamlView, node ast.Node, out any, budget *int) error {
+	r := &resolver{view: v, budget: budget}
 	value, err := r.value(node)
 	if err != nil {
 		return err
@@ -178,13 +183,13 @@ func decodeResolved(v *yamlView, node ast.Node, out any) error {
 
 type resolver struct {
 	view   *yamlView
-	budget int
+	budget *int
 }
 
 // value returns the plain value of a node; of a key and a merge key that
 // brings it, the one written last wins, as in yamlView.entryValue.
 func (r *resolver) value(node ast.Node) (any, error) {
-	if r.budget--; r.budget < 0 {
+	if *r.budget--; *r.budget < 0 {
 		return nil, errTooManyValues
 	}
 	node, tag := r.peel(node)
@@ -193,7 +198,7 @@ func (r *resolver) value(node ast.Node) (any, error) {
 		m := map[string]any{}
 		entries := r.view.entries(n)
 		// Merged entries cost too, even when their keys repeat.
-		if r.budget -= len(entries); r.budget < 0 {
+		if *r.budget -= len(entries); *r.budget < 0 {
 			return nil, errTooManyValues
 		}
 		for _, mv := range entries {
@@ -337,7 +342,8 @@ func (s *Server) grpcConfigOptions() *grpc.Option {
 		return nil
 	}
 	var opt grpc.Option
-	if err := decodeResolved(v, node, &opt); err != nil {
+	budget := maxResolvedValues
+	if err := decodeResolved(v, node, &opt, &budget); err != nil {
 		return nil
 	}
 	return &opt
@@ -911,8 +917,8 @@ func valueSlotAt(text string, pos Position) (valueSlot, bool) {
 }
 
 // scalarEnd returns where the scalar that starts at vs on a line ends, after
-// the closing quote of a quoted scalar (with its escapes: ” in single
-// quotes, a backslash in double quotes), and where a comment after it
+// the closing quote of a quoted scalar (with its escapes: a doubled single
+// quote in single quotes, a backslash in double quotes), and where a comment after it
 // starts, or -1. A # starts a comment after a blank, or where the value
 // would start.
 func scalarEnd(line string, vs int) (int, int) {
@@ -1012,12 +1018,13 @@ func (s *Server) hoverProto(doc *document, nodePath *yamlutil.NodePath, pos Posi
 }
 
 // protoDiagnostics reports unknown services, methods and message fields of
-// the gRPC steps that use proto files.
+// the gRPC steps that use proto files. A ytt template is not checked: its
+// branches can each set a field, and an annotation can fill in a value.
 func (s *Server) protoDiagnostics(doc *document) []Diagnostic {
-	if doc.Parsed == nil || doc.Parsed.File == nil || doc.Parsed.Text != doc.Text {
+	if doc.Parsed == nil || doc.Parsed.File == nil || doc.Parsed.Text != doc.Text || strings.Contains(doc.Text, "#@") {
 		return nil
 	}
-	c := &protoChecker{text: doc.Text, lines: newLineIndex(doc.Text)}
+	c := &protoChecker{text: doc.Text, lines: newLineIndex(doc.Text), checked: map[checkedMessage]bool{}}
 	lookup := s.newProtoLookup()
 	for v, d := range yamlDocuments(doc.Parsed.File) {
 		c.view = v
@@ -1035,6 +1042,16 @@ type protoChecker struct {
 	lines lineIndex
 	view  *yamlView
 	diags []Diagnostic
+	// checked holds the mappings already checked as a message: what an alias
+	// brings is checked once, so a message that holds itself ends, and
+	// aliases that fan out cost the size of the text.
+	checked map[checkedMessage]bool
+}
+
+type checkedMessage struct {
+	md      protoreflect.FullName
+	node    ast.Node
+	request bool
 }
 
 func (c *protoChecker) checkStep(fds grpcproto.FileDescriptors, step ast.Node) {
@@ -1080,6 +1097,12 @@ func (c *protoChecker) checkMessage(md protoreflect.MessageDescriptor, node ast.
 	if md == nil || ownJSONForm(md) {
 		return
 	}
+	node = c.view.unwrap(node)
+	key := checkedMessage{md: md.FullName(), node: node, request: request}
+	if node == nil || c.checked[key] {
+		return
+	}
+	c.checked[key] = true
 	entries := c.view.entries(node)
 	for _, mv := range entries {
 		if mv.Key != nil && strings.Contains(mv.Key.String(), "{{") {
