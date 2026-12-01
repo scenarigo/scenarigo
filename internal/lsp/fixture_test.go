@@ -2,6 +2,7 @@ package lsp
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,7 +24,10 @@ type lspTestCase struct {
 	Operation string            `yaml:"operation"` // see runSingleFixture for the supported operations
 	Files     map[string]string `yaml:"files"`
 	NewName   string            `yaml:"newName"` // rename
-	Expect    lspExpect         `yaml:"expect"`
+	// Path is the document's path in the workspace (codeLens); test.yaml
+	// when empty.
+	Path   string    `yaml:"path"`
+	Expect lspExpect `yaml:"expect"`
 }
 
 type lspExpect struct {
@@ -641,7 +645,7 @@ func runCodeLensFixture(t *testing.T, tc lspTestCase, docText string) {
 	root, file := newWorkspace(t)
 	writeFixtureFiles(t, uriToPath(root), tc.Files)
 	client.initialize(1, root)
-	uri := file("test.yaml")
+	uri := file(cmp.Or(tc.Path, "test.yaml"))
 	client.openDocument(uri, docText)
 
 	client.sendRequest(2, "textDocument/codeLens", CodeLensParams{TextDocument: TextDocumentIdentifier{URI: uri}})

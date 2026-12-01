@@ -2,19 +2,26 @@ package lsp
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
+
+	"github.com/goccy/go-yaml/ast"
+
+	"github.com/scenarigo/scenarigo/internal/lsp/yamlutil"
 )
 
 // Code lenses.
 //
 // A scenario file gets a "Run" lens on its schemaVersion line. The
 // lens names a command of the client, scenarigo.runScenario, which the VS
-// Code extension implements by running `scenarigo run <file>` in a terminal:
+// Code extension implements by running `scenarigo run <file>` as a task:
 // the server never runs a scenario, and opening a file runs nothing until
 // the user clicks the lens.
 
 // The schemaVersion values of scenarigo.yaml and of the files `scenarigo
-// run` accepts.
+// run` runs; it accepts ytt/v1 when scenarigo.yaml enables ytt.
 const (
 	configSchemaVersion   = "config/v1"
 	scenarioSchemaVersion = "scenario/v1"
@@ -31,7 +38,7 @@ func (s *Server) handleCodeLens(req *Request) {
 		return
 	}
 	lenses := []CodeLens{}
-	if doc := s.docs.Get(params.TextDocument.URI); doc != nil {
+	if doc := s.docs.Get(params.TextDocument.URI); doc != nil && s.runReads(uriToPath(doc.URI)) {
 		if line, ok := runnableLine(doc.Text); ok {
 			lenses = append(lenses, CodeLens{
 				Range:   Range{Start: Position{Line: line}, End: Position{Line: line}},
@@ -42,10 +49,100 @@ func (s *Server) handleCodeLens(req *Request) {
 	s.sendResponse(req.ID, lenses, nil)
 }
 
+// yamlFileName matches the names `scenarigo run` reads: it skips other files,
+// also one given by name, and reports success.
+var yamlFileName = regexp.MustCompile(`(?i)\.ya?ml$`)
+
+// runReads reports whether `scenarigo run <path>` reads the file, run from
+// the directory the clients choose: the nearest one with a scenarigo.yaml,
+// from the file up to its workspace folder. scenarigo skips a file whose
+// name is not .yaml or .yml, and one that input.excludes of that
+// scenarigo.yaml matches, and reports success with no output, so such a file
+// gets no lens. A scenarigo.yaml the server cannot read leaves the lens:
+// the run then shows what is wrong with it.
+func (s *Server) runReads(path string) bool {
+	if path == "" || !yamlFileName.MatchString(path) {
+		return false
+	}
+	dir, ok := s.runDirectory(path)
+	if !ok {
+		return true
+	}
+	text, _, ok := s.readConfigTextAt(dir)
+	if !ok {
+		return true
+	}
+	excludes, ok := configExcludes(text)
+	if !ok {
+		return true
+	}
+	name, err := filepath.Rel(dir, path)
+	if err != nil {
+		name = path
+	}
+	for _, re := range excludes {
+		if re.MatchString(name) {
+			return false
+		}
+	}
+	return true
+}
+
+// runDirectory returns the nearest directory with a scenarigo.yaml, from the
+// directory of path up to its innermost workspace folder, or up to the root
+// for a file outside every folder, as the VS Code extension chooses it.
+func (s *Server) runDirectory(path string) (string, bool) {
+	stop := ""
+	if folders := s.containingFolders(path); len(folders) > 0 {
+		stop = folderPath(folders[0])
+	}
+	for dir := filepath.Dir(path); ; dir = filepath.Dir(dir) {
+		config := filepath.Join(dir, "scenarigo.yaml")
+		if s.docs.GetByPath(config) != nil {
+			return dir, true
+		}
+		if _, err := os.Stat(config); err == nil {
+			return dir, true
+		}
+		if dir == stop || filepath.Dir(dir) == dir {
+			return "", false
+		}
+	}
+}
+
+// configExcludes reads input.excludes of a scenarigo.yaml as the loader
+// does, or reports false when it cannot: the file does not parse, has more
+// than one document, or holds a pattern that is not a scalar or does not
+// compile.
+func configExcludes(text string) ([]*regexp.Regexp, bool) {
+	parsed := yamlutil.Parse(text)
+	if parsed == nil || parsed.File == nil || len(parsed.File.Docs) != 1 {
+		return nil, false
+	}
+	var out []*regexp.Regexp
+	read := true
+	for v, d := range yamlDocuments(parsed.File) {
+		node := v.configEntryValue(v.configEntryValue(d.Body, "input"), "excludes")
+		for _, e := range v.sequence(node) {
+			switch v.unwrap(e).(type) {
+			case *ast.StringNode, *ast.IntegerNode, *ast.FloatNode, *ast.BoolNode, *ast.LiteralNode:
+			default:
+				return nil, false
+			}
+			re, err := regexp.Compile(v.stringValue(e))
+			if err != nil {
+				return nil, false
+			}
+			out = append(out, re)
+		}
+		read = !v.cutShort
+	}
+	return out, read
+}
+
 // runnableLine returns the line of the first top-level schemaVersion key of
-// a file that `scenarigo run` accepts: scenario/v1 or ytt/v1, not a
-// configuration file or another tool's YAML that also has a schemaVersion
-// (a devfile). Only a key at the start of a line counts, so that an
+// a scenario file: scenario/v1 or ytt/v1, not a configuration file or
+// another tool's YAML that also has a schemaVersion (a devfile). Only a key at the start of a line counts, so that an
 // indented one (in a block scalar or a nested mapping) does not. The text is
 // read line by line, so a file that does not parse still gets the lens.
 func runnableLine(text string) (int, bool) {
