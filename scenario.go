@@ -176,7 +176,7 @@ func RunScenario(ctx *context.Context, s *schema.Scenario) *context.Context {
 				scnCtx = scnCtx.WithSecrets(secrets)
 				reporter.SetLogReplacer(stepCtx.Reporter(), scnCtx.Secrets())
 			}
-		}, step.Retry)
+		}, retryPolicy(step.Retry))
 		if !ok && !step.ContinueOnError {
 			failed = true
 		}
@@ -195,6 +195,16 @@ func RunScenario(ctx *context.Context, s *schema.Scenario) *context.Context {
 	}
 
 	return scnCtx
+}
+
+// retryPolicy converts p to a reporter.RetryPolicy. It does not return p as it is,
+// because a nil p in an interface is not a nil interface, and the reporter
+// runs every node whose policy is not a nil interface through the retry path.
+func retryPolicy(p *schema.RetryPolicy) reporter.RetryPolicy {
+	if p == nil {
+		return nil
+	}
+	return p
 }
 
 func openPlugins(ctx *context.Context, s *schema.Scenario) (*context.Context, setupFuncList) {

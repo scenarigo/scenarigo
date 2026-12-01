@@ -554,8 +554,10 @@ func (r *reporter) start() func() {
 				// Reacquire the count for sequential tests. See comment in Run.
 				r.context.waitParallel()
 			}
-		} else if r.isParallel {
+		} else if r.isParallel && !r.retryable {
 			// Only release the count for this test if it was run as a parallel test.
+			// Not for a retry attempt: it hands Parallel to its parent (see Parallel),
+			// so the parent holds the count and releases it.
 			r.context.release()
 		}
 
