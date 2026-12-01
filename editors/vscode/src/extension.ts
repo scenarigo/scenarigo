@@ -1,3 +1,4 @@
+import { ChildProcess, spawn } from 'node:child_process';
 import * as vscode from 'vscode';
 import {
   CloseAction,
@@ -13,6 +14,23 @@ import { checkLspCommand, expandHome, findExecutable } from './server';
 // YAML extensions.
 
 let client: LanguageClient | undefined;
+
+// The server processes of the current client: the first one and those the
+// client restarted.
+let processes: ChildProcess[] = [];
+
+// How long a server has to answer initialize. The tests shorten it.
+export const timeouts = { startMs: 30_000 };
+
+// end kills a server process that has not exited after a grace period, as
+// the client does with the processes it starts itself.
+function end(p: ChildProcess, graceMs = 2000): void {
+  setTimeout(() => {
+    if (p.exitCode === null && p.signalCode === null) {
+      p.kill('SIGKILL');
+    }
+  }, graceMs).unref?.();
+}
 
 // One output channel for every client, so that restarts do not add more.
 let output: vscode.OutputChannel | undefined;
@@ -76,13 +94,22 @@ async function startClient(): Promise<void> {
   // client reports that failure once; a client that a setting change
   // replaced is not restarted either. Other failures get the client's
   // default handling, which restarts a crashed server a few times.
+  const own: ChildProcess[] = [];
+  processes = own;
   let started: LanguageClient | undefined;
   let fallback: ErrorHandler | undefined;
   const current = (): ErrorHandler | undefined =>
     started !== undefined && client === started && started.isRunning() ? fallback : undefined;
   const errorHandler: ErrorHandler = {
-    error: (error, message, count) =>
-      current()?.error(error, message, count) ?? { action: ErrorAction.Shutdown, handled: true },
+    error: (error, message, count) => {
+      const handled = current()?.error(error, message, count);
+      if (handled !== undefined) {
+        return handled;
+      }
+      // The client shuts down, but it ends only the processes it started.
+      own.forEach((p) => end(p, 0));
+      return { action: ErrorAction.Shutdown, handled: true };
+    },
     closed: () => current()?.closed() ?? { action: CloseAction.DoNotRestart, handled: true },
   };
   const clientOptions: LanguageClientOptions = {
@@ -91,16 +118,44 @@ async function startClient(): Promise<void> {
     errorHandler,
     initializationFailedHandler: () => false,
   };
-  // No transport: with one, the client adds --stdio to the arguments, which
-  // `scenarigo lsp` rejects. The server uses stdio anyway.
-  started = new LanguageClient('scenarigo', 'Scenarigo', { command, args: ['lsp'] }, clientOptions);
+  // The extension starts the server process itself, so that it can end a
+  // server that does not answer initialize: a client cannot be stopped
+  // while it starts. The server uses stdio, and `scenarigo lsp` takes no
+  // --stdio flag. It runs in the first workspace folder, as the client's
+  // processes do.
+  const folder = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+  const serve = async (): Promise<ChildProcess> => {
+    const p = spawn(command, ['lsp'], { cwd: typeof folder === 'string' ? folder : undefined, windowsHide: true });
+    p.on('error', (err) => output?.appendLine(`Scenarigo: ${err.message}`));
+    own.push(p);
+    return p;
+  };
+  started = new LanguageClient('scenarigo', 'Scenarigo', serve, clientOptions);
   fallback = started.createDefaultErrorHandler();
   client = started;
-  try {
-    await started.start();
-  } catch {
+  const starting = started.start().then(
+    () => true,
+    () => false,
+  );
+  let timer: NodeJS.Timeout | undefined;
+  const timedOut = new Promise<undefined>((resolve) => {
+    timer = setTimeout(() => resolve(undefined), timeouts.startMs);
+  });
+  let ok = await Promise.race([starting, timedOut]);
+  clearTimeout(timer);
+  if (ok === undefined) {
+    // Node closes the input of a process that has exited, also when another
+    // process holds its output open, which closes the connection and fails
+    // the start.
+    output?.appendLine(`Scenarigo: the language server did not answer initialize within ${timeouts.startMs / 1000} seconds.`);
+    own.forEach((p) => p.kill('SIGKILL'));
+    ok = await starting;
+  }
+  if (!ok) {
     // The client has shown "couldn't create connection to server", with a
-    // link to the output channel that holds the server's stderr.
+    // link to the output channel that holds the server's stderr, and does
+    // not end a server that is still running.
+    own.forEach((p) => end(p));
   }
 }
 
@@ -110,11 +165,14 @@ async function stopClient(): Promise<void> {
   if (stopped === undefined) {
     return;
   }
+  const stoppedProcesses = processes;
+  processes = [];
   try {
-    // A client whose start failed cannot be stopped, only disposed.
     await (stopped.isRunning() ? stopped.stop() : stopped.dispose());
   } catch {
-    // Stopped already.
+    // A client whose start failed throws on stop and on dispose.
+  } finally {
+    stoppedProcesses.forEach((p) => end(p));
   }
 }
 

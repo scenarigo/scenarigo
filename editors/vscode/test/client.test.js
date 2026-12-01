@@ -2,7 +2,8 @@
 // stub of the vscode API and a fake server (fake-server.js): the server must
 // be started as `scenarigo lsp`; a missing binary, a binary without the lsp
 // command and a server that exits at once must each give one error and no
-// restarts; a setting change must start the server after a failed start;
+// restarts; a server that does not answer initialize must give one error
+// and be ended; a setting change must start the server after a failed start;
 // quick setting changes must leave one server running; and restarts must
 // share one output channel. The fake binaries are shell scripts, so the
 // test does not run on Windows.
@@ -51,6 +52,18 @@ const brokenRestartLog = path.join(tmp, 'broken-restart.log');
 const brokenRestart = binary(
   'broken-restart',
   `FAKE_SERVER_LOG="${brokenRestartLog}" FAKE_CRASH_ONCE="${path.join(tmp, 'crashed2')}" FAKE_EXIT_IF="${path.join(tmp, 'crashed2')}" exec "${process.execPath}" "${path.join(__dirname, 'fake-server.js')}" "$@"\n`,
+);
+// Servers that have the command but never answer initialize: one ends with
+// its process, the other leaves a process behind that holds its input and
+// output open.
+const hangLog = path.join(tmp, 'hang.log');
+const hanging = binary('hang', `[ "$2" = "--help" ] && exit 0\necho $$ >> "${hangLog}"\nexec sleep 60\n`);
+const holding = binary('hold', `[ "$2" = "--help" ] && exit 0\nsleep 20 <&0 &\necho $$ >> "${hangLog}"\nwait\n`);
+// A server that stays running after exit.
+const stubbornLog = path.join(tmp, 'stubborn.log');
+const stubborn = binary(
+  'stubborn',
+  `FAKE_SERVER_LOG="${stubbornLog}" FAKE_IGNORE_EXIT=1 exec "${process.execPath}" "${path.join(__dirname, 'fake-server.js')}" "$@"\n`,
 );
 // A server that has the command but exits as soon as it starts.
 const crashing = binary('crash', `[ "$2" = "--help" ] && exit 0\necho crash >> "${crashLog}"\nexit 1\n`);
@@ -201,15 +214,15 @@ async function main() {
   assert.equal(errors.length, 1, JSON.stringify(errors));
   assert.equal(fs.readFileSync(crashLog, 'utf8').split('\n').filter(Boolean).length, 1, 'the server was restarted');
 
-  // A server that rejects initialize: one error. The client whose start
-  // failed cannot be stopped, only disposed, which the next start does; the
-  // client then ends the process.
+  // A server that rejects initialize, and keeps running: one error, and the
+  // extension ends the process.
   errors.length = 0;
   fs.writeFileSync(brokenLog, '');
   await changePath(rejecting);
   assert.equal(errors.length, 1, JSON.stringify(errors));
   const broken = () => fs.readFileSync(brokenLog, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line).pid);
   assert.equal(broken().length, 1);
+  await waitFor('the server that rejected initialize is still running', () => !broken().some(alive));
 
   // A server that prints something before its first message: one error, the
   // start settles, and the process ends.
@@ -240,11 +253,37 @@ async function main() {
   // Started, crashed, restarted once, and not again.
   assert.equal(fs.readFileSync(brokenRestartLog, 'utf8').split('\n').filter(Boolean).length, 2, 'the server was restarted again');
 
+  // Servers that never answer initialize: one error each, the start ends,
+  // and so does the server process.
+  extension.timeouts.startMs = 1000;
+  fs.writeFileSync(hangLog, '');
+  for (const binaryPath of [hanging, holding]) {
+    errors.length = 0;
+    const ended = await Promise.race([
+      changePath(binaryPath).then(() => true),
+      new Promise((resolve) => setTimeout(() => resolve(false), 15_000)),
+    ]);
+    assert.ok(ended, 'the start never ended');
+    assert.equal(errors.length, 1, JSON.stringify(errors));
+    assert.match(errors[0], /couldn't create connection/);
+  }
+  const hangs = () => fs.readFileSync(hangLog, 'utf8').split('\n').filter(Boolean).map(Number);
+  assert.equal(hangs().length, 2);
+  await waitFor('a server that did not answer initialize is still running', () => !hangs().some(alive));
+
+  // A server that stays running after exit is ended when it is replaced.
+  errors.length = 0;
+  fs.writeFileSync(stubbornLog, '');
+  await changePath(stubborn);
+  const stubborns = () => fs.readFileSync(stubbornLog, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line).pid);
+  await waitFor('the server did not start', () => stubborns().length === 1);
+  assert.deepEqual(errors, []);
+
   // Fixing the setting starts the server, as `scenarigo lsp`.
   errors.length = 0;
   await changePath(fakeServer);
   await waitFor('the server did not start', () => running().length === 1);
-  await waitFor('the server that rejected initialize is still running', () => !broken().some(alive));
+  await waitFor('the server that stayed running after exit is still running', () => !stubborns().some(alive));
   assert.deepEqual(servers()[0].argv, ['lsp']);
   assert.deepEqual(errors, []);
 

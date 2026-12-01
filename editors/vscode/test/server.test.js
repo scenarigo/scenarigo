@@ -30,7 +30,16 @@ try {
   assert.equal(findExecutable('plain', env, 'linux'), undefined, 'not executable');
   assert.equal(findExecutable('dir', env, 'linux'), undefined, 'a directory');
   assert.equal(findExecutable('missing', env, 'linux'), undefined);
-  assert.equal(findExecutable('bin/scenarigo', env, 'linux'), undefined, 'a relative path');
+  // Relative paths name files that exist from here, and are not taken.
+  const cwd = process.cwd();
+  process.chdir(tmp);
+  try {
+    assert.equal(findExecutable('bin/scenarigo', env, 'linux'), undefined, 'a relative path');
+    assert.equal(findExecutable('scenarigo', { PATH: 'bin' }, 'linux'), undefined, 'a relative PATH entry');
+    assert.equal(findExecutable('scenarigo', { PATH: ['bin', bin].join(path.delimiter) }, 'linux'), path.join(bin, 'scenarigo'));
+  } finally {
+    process.chdir(cwd);
+  }
   assert.equal(findExecutable('scenarigo', {}, 'linux'), undefined, 'no PATH');
 
   // Windows: a name gets .exe, which wins over a file without an extension
