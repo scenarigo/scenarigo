@@ -39,8 +39,8 @@ function end(p: ChildProcess, graceMs = 2000): void {
 }
 
 // workingDir returns the first workspace folder when it is a directory on
-// disk, as the client chooses for the processes it starts: spawn fails in a
-// directory that does not exist.
+// disk, following a symlink, which the client does not for the processes it
+// starts: spawn fails in a directory that does not exist.
 function workingDir(): string | undefined {
   const uri = vscode.workspace.workspaceFolders?.[0]?.uri;
   if (uri?.scheme !== 'file') {
@@ -66,8 +66,9 @@ function enqueue(task: () => Promise<void>): Promise<void> {
 }
 
 // closableChannel wraps an output channel so that writes after dispose are
-// dropped: the exit of a server process is logged once the client has
-// stopped, and VS Code's channels throw when written to after dispose.
+// dropped: the client forwards the server's stderr to the channel, also
+// after it has stopped, and VS Code's channels throw when written to after
+// dispose.
 function closableChannel(channel: vscode.OutputChannel): vscode.OutputChannel {
   let closed = false;
   const unlessClosed =
@@ -112,8 +113,8 @@ async function startClient(): Promise<void> {
   }
   // A server process that fails before it has answered initialize, the
   // first one or a restarted one, is shut down and not restarted, and the
-  // client reports that failure once; a client that a setting change
-  // replaced is not restarted either. Other failures get the client's
+  // client reports the failure; a client that a setting change replaced is
+  // not restarted either. Other failures get the client's
   // default handling, which restarts a crashed server a few times.
   const own: ChildProcess[] = [];
   processes = own;

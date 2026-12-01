@@ -3,8 +3,9 @@
 // be started as `scenarigo lsp`; a missing binary, a binary without the lsp
 // command and a server that exits at once must each give one error and no
 // restarts; a server that does not answer initialize must give one error
-// and be ended, also when the client restarted it, and so must a restarted
-// server that rejects initialize; a setting change must start the server after a failed start;
+// and be ended; a restarted server that does not answer or rejects
+// initialize must be ended, and is reported as the client reports a failed
+// restart; a setting change must start the server after a failed start;
 // quick setting changes must leave one server running; and restarts must
 // share one output channel. The fake binaries are shell scripts, so the
 // test does not run on Windows.
@@ -289,19 +290,25 @@ async function main() {
   assert.equal(hangs().length, 2);
   await waitFor('a server that did not answer initialize is still running', () => !hangs().some(alive));
 
-  // A restarted server that never answers initialize is ended too.
+  // A restarted server that never answers initialize is ended too, and
+  // reported once. One that rejects initialize is ended, and the client
+  // reports the failed connection and the failed restart.
+  errors.length = 0;
   fs.writeFileSync(restartHangLog, '');
   await changePath(restartHanging);
   const restartHangs = () => fs.readFileSync(restartHangLog, 'utf8').split('\n').filter(Boolean).map(Number);
   await waitFor('the server was not restarted', () => restartHangs().length === 1);
   await new Promise((resolve) => setTimeout(resolve, 1500));
   assert.ok(!restartHangs().some(alive), 'a restarted server that did not answer initialize is still running');
+  assert.equal(errors.length, 1, JSON.stringify(errors));
+  errors.length = 0;
   fs.writeFileSync(restartRejectLog, '');
   await changePath(restartRejecting);
   const restartRejects = () => fs.readFileSync(restartRejectLog, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line).pid);
   await waitFor('the server was not restarted', () => restartRejects().length === 2);
   await new Promise((resolve) => setTimeout(resolve, 1500));
   assert.ok(!restartRejects().some(alive), 'a restarted server that rejected initialize is still running');
+  assert.deepEqual(errors, ["Scenarigo client: couldn't create connection to server.", 'Restarting server failed']);
 
   // A server that stays running after exit is ended when it is replaced.
   errors.length = 0;
