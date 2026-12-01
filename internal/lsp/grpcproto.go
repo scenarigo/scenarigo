@@ -156,10 +156,11 @@ func rootRelative(root string, files []string) ([]string, []string) {
 	return []string{root}, rel
 }
 
-// maxResolvedValues bounds the values that resolving the aliases of the
-// options may produce in one request: a few lines of nested aliases would
-// otherwise expand to millions of values on every keystroke, and many steps
-// can share one alias.
+// maxResolvedValues bounds the option values, with the entries that merge
+// keys bring, that the steps of one request resolve, and apart from them
+// those of scenarigo.yaml: a few lines of nested aliases would otherwise
+// expand to millions of values on every keystroke, and many steps can share
+// one alias.
 const maxResolvedValues = 100_000
 
 var errTooManyValues = errors.New("the aliases expand to too many values")
@@ -1024,7 +1025,7 @@ func (s *Server) protoDiagnostics(doc *document) []Diagnostic {
 	if doc.Parsed == nil || doc.Parsed.File == nil || doc.Parsed.Text != doc.Text || strings.Contains(doc.Text, "#@") {
 		return nil
 	}
-	c := &protoChecker{text: doc.Text, lines: newLineIndex(doc.Text), checked: map[checkedMessage]bool{}}
+	c := &protoChecker{text: doc.Text, lines: newLineIndex(doc.Text), checked: map[checkedNode]bool{}, budget: maxCheckedEntries, nameBudget: maxCheckedNameBytes, warned: map[warning]bool{}, templated: map[ast.MapKeyNode]bool{}, located: map[*ast.StringNode]located{}}
 	lookup := s.newProtoLookup()
 	for v, d := range yamlDocuments(doc.Parsed.File) {
 		c.view = v
@@ -1042,16 +1043,60 @@ type protoChecker struct {
 	lines lineIndex
 	view  *yamlView
 	diags []Diagnostic
-	// checked holds the mappings already checked as a message: what an alias
-	// brings is checked once, so a message that holds itself ends, and
-	// aliases that fan out cost the size of the text.
-	checked map[checkedMessage]bool
+	// checked holds the nodes already checked as a message, or as the list
+	// or map of a message field: what an alias brings is checked once, so a
+	// message that holds itself ends.
+	checked map[checkedNode]bool
+	// budget is what is left of maxCheckedEntries, and nameBudget of
+	// maxCheckedNameBytes.
+	budget     int
+	nameBudget int
+	warned     map[warning]bool
+	// A key or a name that aliases bring into many messages is read in full
+	// once: whether it holds a template, and where it is.
+	templated map[ast.MapKeyNode]bool
+	located   map[*ast.StringNode]located
 }
 
-type checkedMessage struct {
-	md      protoreflect.FullName
+type located struct {
+	r  Range
+	ok bool
+}
+
+// maxCheckedEntries and maxCheckedNameBytes bound the message entries, and
+// the bytes of the key, service and method names, that the checks of one
+// file look up: aliases and merge keys can bring one mapping, or one long
+// name, into many messages and steps. What lies past either is not checked.
+const (
+	maxCheckedEntries   = 100_000
+	maxCheckedNameBytes = 1 << 20
+)
+
+// readName takes a name the checks are about to look up from the name
+// budget, and reports whether it fits.
+func (c *protoChecker) readName(name string) bool {
+	c.nameBudget -= len(name)
+	return c.nameBudget >= 0
+}
+
+type checkedNode struct {
+	md      protoreflect.MessageDescriptor
 	node    ast.Node
 	request bool
+	kind    checkedKind
+}
+
+type checkedKind int
+
+const (
+	checkedMessageKind checkedKind = iota
+	checkedListKind
+	checkedMapKind
+)
+
+type warning struct {
+	r   Range
+	msg string
 }
 
 func (c *protoChecker) checkStep(fds grpcproto.FileDescriptors, step ast.Node) {
@@ -1059,7 +1104,7 @@ func (c *protoChecker) checkStep(fds grpcproto.FileDescriptors, step ast.Node) {
 	entries := v.entries(step)
 	request := v.entries(v.entryValue(entries, "request"))
 	service, ok := v.unwrap(v.entryValue(request, "service")).(*ast.StringNode)
-	if !ok || strings.Contains(service.Value, "{{") {
+	if !ok || !c.readName(service.Value) || strings.Contains(service.Value, "{{") {
 		return
 	}
 	sd, err := fds.ResolveService(protoreflect.FullName(service.Value))
@@ -1068,7 +1113,7 @@ func (c *protoChecker) checkStep(fds grpcproto.FileDescriptors, step ast.Node) {
 		return
 	}
 	method, ok := v.unwrap(v.entryValue(request, "method")).(*ast.StringNode)
-	if !ok || strings.Contains(method.Value, "{{") {
+	if !ok || !c.readName(method.Value) || strings.Contains(method.Value, "{{") {
 		return
 	}
 	md := sd.Methods().ByName(protoreflect.Name(method.Value))
@@ -1079,12 +1124,8 @@ func (c *protoChecker) checkStep(fds grpcproto.FileDescriptors, step ast.Node) {
 	expect := v.entries(v.entryValue(entries, "expect"))
 	c.checkMessage(md.Input(), v.entryValue(request, "message"), true)
 	c.checkMessage(md.Output(), v.entryValue(expect, "message"), false)
-	for _, item := range v.sequence(v.entryValue(request, "messages")) {
-		c.checkMessage(md.Input(), item, true)
-	}
-	for _, item := range v.sequence(v.entryValue(expect, "messages")) {
-		c.checkMessage(md.Output(), item, false)
-	}
+	c.checkList(md.Input(), v.entryValue(request, "messages"), true)
+	c.checkList(md.Output(), v.entryValue(expect, "messages"), false)
 }
 
 // checkMessage checks the keys of a mapping that holds a message. A mapping
@@ -1094,18 +1135,15 @@ func (c *protoChecker) checkStep(fds grpcproto.FileDescriptors, step ast.Node) {
 // two members of a oneof; an expected message is a set of assertions, which
 // may do both.
 func (c *protoChecker) checkMessage(md protoreflect.MessageDescriptor, node ast.Node, request bool) {
-	if md == nil || ownJSONForm(md) {
+	if md == nil || ownJSONForm(md) || !c.first(md, node, request, checkedMessageKind) {
 		return
 	}
-	node = c.view.unwrap(node)
-	key := checkedMessage{md: md.FullName(), node: node, request: request}
-	if node == nil || c.checked[key] {
-		return
-	}
-	c.checked[key] = true
 	entries := c.view.entries(node)
+	if c.budget -= len(entries); c.budget < 0 {
+		return
+	}
 	for _, mv := range entries {
-		if mv.Key != nil && strings.Contains(mv.Key.String(), "{{") {
+		if mv.Key != nil && c.isTemplated(mv.Key) {
 			return
 		}
 	}
@@ -1118,7 +1156,13 @@ func (c *protoChecker) checkMessage(md protoreflect.MessageDescriptor, node ast.
 	var keys []*ast.MappingValueNode
 	for _, mv := range entries {
 		key, ok := mv.Key.(*ast.StringNode)
-		if !ok || seen[key.Value] {
+		if !ok {
+			continue
+		}
+		if !c.readName(key.Value) {
+			return
+		}
+		if seen[key.Value] {
 			continue // overridden by the same key written later
 		}
 		seen[key.Value] = true
@@ -1184,25 +1228,72 @@ func nullIsValue(f protoreflect.FieldDescriptor) bool {
 func (c *protoChecker) checkFieldValue(f protoreflect.FieldDescriptor, node ast.Node, request bool) {
 	switch {
 	case f.IsMap():
-		if vmd := f.MapValue().Message(); vmd != nil {
-			for _, mv := range c.view.entries(node) {
+		if vmd := f.MapValue().Message(); vmd != nil && c.first(vmd, node, request, checkedMapKind) {
+			entries := c.view.entries(node)
+			if c.budget -= len(entries); c.budget < 0 {
+				return
+			}
+			for _, mv := range entries {
 				c.checkMessage(vmd, mv.Value, request)
 			}
 		}
 	case f.Message() == nil:
 	case f.IsList():
-		for _, item := range c.view.sequence(node) {
-			c.checkMessage(f.Message(), item, request)
-		}
+		c.checkList(f.Message(), node, request)
 	default:
 		c.checkMessage(f.Message(), node, request)
 	}
 }
 
-func (c *protoChecker) warn(node *ast.StringNode, msg string) {
-	r, ok := scalarRange(c.text, c.lines, node)
+// isTemplated reports whether a mapping key holds a template.
+func (c *protoChecker) isTemplated(key ast.MapKeyNode) bool {
+	t, ok := c.templated[key]
 	if !ok {
+		t = strings.Contains(key.String(), "{{")
+		c.templated[key] = t
+	}
+	return t
+}
+
+// checkList checks the items of a sequence as messages, once for each
+// descriptor and sequence node, within the budget.
+func (c *protoChecker) checkList(md protoreflect.MessageDescriptor, node ast.Node, request bool) {
+	if md == nil || !c.first(md, node, request, checkedListKind) {
 		return
 	}
+	items := c.view.sequence(node)
+	if c.budget -= len(items); c.budget < 0 {
+		return
+	}
+	for _, item := range items {
+		c.checkMessage(md, item, request)
+	}
+}
+
+// first reports whether the node is checked as kind of md for the first
+// time, while the budget lasts, and records it.
+func (c *protoChecker) first(md protoreflect.MessageDescriptor, node ast.Node, request bool, kind checkedKind) bool {
+	node = c.view.unwrap(node)
+	key := checkedNode{md: md, node: node, request: request, kind: kind}
+	if node == nil || c.budget < 0 || c.checked[key] {
+		return false
+	}
+	c.checked[key] = true
+	return true
+}
+
+// warn reports a warning once at its place: a key that merge keys bring
+// into several messages is written once.
+func (c *protoChecker) warn(node *ast.StringNode, msg string) {
+	at, seen := c.located[node]
+	if !seen {
+		at.r, at.ok = scalarRange(c.text, c.lines, node)
+		c.located[node] = at
+	}
+	r := at.r
+	if !at.ok || c.warned[warning{r, msg}] {
+		return
+	}
+	c.warned[warning{r, msg}] = true
 	c.diags = append(c.diags, Diagnostic{Range: r, Severity: DiagnosticSeverityWarning, Message: msg})
 }

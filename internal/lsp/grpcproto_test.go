@@ -296,9 +296,9 @@ func TestProtoMessageAliasBomb(t *testing.T) {
 }
 
 // TestProtoOptionsShareOneBudget gives many steps options whose aliases
-// expand to a little under the budget each, in a key the options do not
-// have: one request resolves at most maxResolvedValues values in all, so the
-// later steps get no proto support.
+// expand to about a ninth of the budget each, in a key the options do not
+// have: the diagnostics of one file resolve at most maxResolvedValues
+// option values in all, so the later steps are not checked.
 func TestProtoOptionsShareOneBudget(t *testing.T) {
 	var b strings.Builder
 	b.WriteString("schemaVersion: scenario/v1\nvars:\n  l0: &l0 proto\n")
@@ -322,5 +322,112 @@ func TestProtoYTTTemplate(t *testing.T) {
 	diagnose := protoServer(t, "syntax = \"proto3\";\npackage a;\nservice A { rpc M(R) returns (R); }\nmessage R { oneof choice { string s = 1; int32 i = 2; } }\n")
 	if messages := diagnose(protoStepHead + "      message:\n        #@ if data.values.use_s:\n        s: a\n        #@ else:\n        i: 1\n        #@ end\n"); len(messages) != 0 {
 		t.Errorf("diagnostics = %v", messages)
+	}
+}
+
+// TestProtoMergedKeysWarnOnce merges one mapping into ten messages: an
+// unknown key it brings is reported once, where it is written.
+func TestProtoMergedKeysWarnOnce(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("schemaVersion: scenario/v1\nvars:\n  big: &big {u0: 1, u1: 1, u2: 1}\n")
+	for i := range 10 {
+		fmt.Fprintf(&b, "  m%d: &m%d {<<: *big}\n", i, i)
+	}
+	b.WriteString(strings.TrimPrefix(protoStepHead, "schemaVersion: scenario/v1\n") + "      message: {children: [*m0, *m1, *m2, *m3, *m4, *m5, *m6, *m7, *m8, *m9]}\n")
+	diagnose := protoServer(t, recursiveProto)
+	if messages := diagnose(b.String()); len(messages) != 3 {
+		t.Errorf("%d diagnostics, want 3: %v", len(messages), messages)
+	}
+}
+
+// TestProtoFanOutScalesLinearly checks messages that refer through aliases
+// to one sequence, and to one mapping merged into many: the checks of these
+// must not grow faster than the text.
+func TestProtoFanOutScalesLinearly(t *testing.T) {
+	sequence := func(n int) string {
+		var b strings.Builder
+		b.WriteString("schemaVersion: scenario/v1\nvars:\n  m: &m {name: a}\n  s: &s [")
+		b.WriteString(strings.TrimSuffix(strings.Repeat("*m, ", n), ", "))
+		b.WriteString("]\n")
+		b.WriteString(strings.TrimPrefix(protoStepHead, "schemaVersion: scenario/v1\n") + "      message: {children: [")
+		b.WriteString(strings.TrimSuffix(strings.Repeat("{children: *s}, ", n), ", "))
+		b.WriteString("]}\n")
+		return b.String()
+	}
+	merged := func(n int) string {
+		var b strings.Builder
+		b.WriteString("schemaVersion: scenario/v1\nvars:\n  big: &big {")
+		for i := range n {
+			fmt.Fprintf(&b, "name%d: a, ", i)
+		}
+		b.WriteString("name: a}\n")
+		b.WriteString(strings.TrimPrefix(protoStepHead, "schemaVersion: scenario/v1\n") + "      message: {children: [")
+		b.WriteString(strings.TrimSuffix(strings.Repeat("{<<: *big}, ", n), ", "))
+		b.WriteString("]}\n")
+		return b.String()
+	}
+	for name, text := range map[string]func(int) string{"sequence": sequence, "merged": merged} {
+		t.Run(name, func(t *testing.T) {
+			root, file := newWorkspace(t)
+			writeFile(t, filepath.Join(uriToPath(root), "proto", "a.proto"), recursiveProto)
+			s := NewServer()
+			s.logger = log.New(io.Discard, "", 0)
+			s.rootURI = root
+			assertLinear(t, 250, func(n int) time.Duration {
+				s.docs.Open(file("test.yaml"), 1, text(n))
+				doc := s.docs.Get(file("test.yaml"))
+				start := time.Now()
+				s.protoDiagnostics(doc)
+				return time.Since(start)
+			})
+		})
+	}
+}
+
+// TestProtoLongNamesScaleLinearly brings one long name into many messages
+// and steps through aliases and merge keys: the names the checks of a file
+// read are bounded too.
+func TestProtoLongNamesScaleLinearly(t *testing.T) {
+	key := func(n int) string {
+		var b strings.Builder
+		fmt.Fprintf(&b, "schemaVersion: scenario/v1\nvars:\n  big: &big {%s: 1}\n", strings.Repeat("k", 12*n))
+		b.WriteString(strings.TrimPrefix(protoStepHead, "schemaVersion: scenario/v1\n") + "      message: {children: [")
+		b.WriteString(strings.TrimSuffix(strings.Repeat("{<<: *big}, ", n), ", "))
+		b.WriteString("]}\n")
+		return b.String()
+	}
+	service := func(n int) string {
+		var b strings.Builder
+		fmt.Fprintf(&b, "schemaVersion: scenario/v1\nvars:\n  svc: &svc %s\nsteps:\n", strings.Repeat("s", 12*n))
+		for range n {
+			b.WriteString("  - {protocol: grpc, request: {options: {proto: {imports: [proto], files: [a.proto]}}, service: *svc, method: M}}\n")
+		}
+		return b.String()
+	}
+	// A quoted key over an escaped line break: its value is short, its text
+	// long.
+	folded := func(n int) string {
+		var b strings.Builder
+		fmt.Fprintf(&b, "schemaVersion: scenario/v1\nvars:\n  big: &big {\"k\\\n    %sk\": 1}\n", strings.Repeat(" ", 12*n))
+		b.WriteString(strings.TrimPrefix(protoStepHead, "schemaVersion: scenario/v1\n") + "      message: {children: [")
+		b.WriteString(strings.TrimSuffix(strings.Repeat("{<<: *big}, ", n), ", "))
+		b.WriteString("]}\n")
+		return b.String()
+	}
+	for name, text := range map[string]func(int) string{"key": key, "service": service, "folded": folded} {
+		t.Run(name, func(t *testing.T) {
+			root, file := newWorkspace(t)
+			writeFile(t, filepath.Join(uriToPath(root), "proto", "a.proto"), recursiveProto)
+			s := NewServer()
+			s.logger = log.New(io.Discard, "", 0)
+			s.rootURI = root
+			assertLinear(t, 250, func(n int) time.Duration {
+				s.docs.Open(file("test.yaml"), 1, text(n))
+				doc := s.docs.Get(file("test.yaml"))
+				start := time.Now()
+				s.protoDiagnostics(doc)
+				return time.Since(start)
+			})
+		})
 	}
 }
