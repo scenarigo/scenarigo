@@ -3,7 +3,8 @@
 // be started as `scenarigo lsp`; a missing binary, a binary without the lsp
 // command and a server that exits at once must each give one error and no
 // restarts; a server that does not answer initialize must give one error
-// and be ended; a setting change must start the server after a failed start;
+// and be ended, also when the client restarted it, and so must a restarted
+// server that rejects initialize; a setting change must start the server after a failed start;
 // quick setting changes must leave one server running; and restarts must
 // share one output channel. The fake binaries are shell scripts, so the
 // test does not run on Windows.
@@ -59,6 +60,20 @@ const brokenRestart = binary(
 const hangLog = path.join(tmp, 'hang.log');
 const hanging = binary('hang', `[ "$2" = "--help" ] && exit 0\necho $$ >> "${hangLog}"\nexec sleep 60\n`);
 const holding = binary('hold', `[ "$2" = "--help" ] && exit 0\nsleep 20 <&0 &\necho $$ >> "${hangLog}"\nwait\n`);
+// A server that crashes after initialize, then never answers initialize
+// when restarted.
+const restartHangLog = path.join(tmp, 'restart-hang.log');
+const restartHanging = binary(
+  'restart-hang',
+  `[ "$2" = "--help" ] && exit 0\nif [ -e "${path.join(tmp, 'crashed3')}" ]; then echo $$ >> "${restartHangLog}"; exec sleep 60; fi\nFAKE_SERVER_LOG="${path.join(tmp, 'restart-hang-first.log')}" FAKE_CRASH_ONCE="${path.join(tmp, 'crashed3')}" exec "${process.execPath}" "${path.join(__dirname, 'fake-server.js')}" "$@"\n`,
+);
+// A server that crashes after initialize, then rejects initialize when
+// restarted, and keeps running.
+const restartRejectLog = path.join(tmp, 'restart-reject.log');
+const restartRejecting = binary(
+  'restart-reject',
+  `[ "$2" = "--help" ] && exit 0\nif [ -e "${path.join(tmp, 'crashed4')}" ]; then export FAKE_INITIALIZE_ERROR=broken; fi\nFAKE_SERVER_LOG="${restartRejectLog}" FAKE_CRASH_ONCE="${path.join(tmp, 'crashed4')}" exec "${process.execPath}" "${path.join(__dirname, 'fake-server.js')}" "$@"\n`,
+);
 // A server that stays running after exit.
 const stubbornLog = path.join(tmp, 'stubborn.log');
 const stubborn = binary(
@@ -75,6 +90,7 @@ process.env.FAKE_SERVER_LOG = log;
 // The vscode API: the parts the extension uses, and for the rest a proxy
 // that accepts any use, enough for the language client.
 const config = { path: path.join(tmp, 'missing', 'scenarigo') };
+let workspaceFolders;
 const configListeners = [];
 const errors = [];
 let outputChannels = 0;
@@ -113,7 +129,9 @@ const vscode = withFallback(
           configListeners.push(listener);
           return new Disposable();
         },
-        workspaceFolders: undefined,
+        get workspaceFolders() {
+          return workspaceFolders;
+        },
         textDocuments: [],
       },
       'workspace',
@@ -271,6 +289,20 @@ async function main() {
   assert.equal(hangs().length, 2);
   await waitFor('a server that did not answer initialize is still running', () => !hangs().some(alive));
 
+  // A restarted server that never answers initialize is ended too.
+  fs.writeFileSync(restartHangLog, '');
+  await changePath(restartHanging);
+  const restartHangs = () => fs.readFileSync(restartHangLog, 'utf8').split('\n').filter(Boolean).map(Number);
+  await waitFor('the server was not restarted', () => restartHangs().length === 1);
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+  assert.ok(!restartHangs().some(alive), 'a restarted server that did not answer initialize is still running');
+  fs.writeFileSync(restartRejectLog, '');
+  await changePath(restartRejecting);
+  const restartRejects = () => fs.readFileSync(restartRejectLog, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line).pid);
+  await waitFor('the server was not restarted', () => restartRejects().length === 2);
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+  assert.ok(!restartRejects().some(alive), 'a restarted server that rejected initialize is still running');
+
   // A server that stays running after exit is ended when it is replaced.
   errors.length = 0;
   fs.writeFileSync(stubbornLog, '');
@@ -279,7 +311,9 @@ async function main() {
   await waitFor('the server did not start', () => stubborns().length === 1);
   assert.deepEqual(errors, []);
 
-  // Fixing the setting starts the server, as `scenarigo lsp`.
+  // Fixing the setting starts the server, as `scenarigo lsp`, also when the
+  // first workspace folder is not a directory on disk.
+  workspaceFolders = [{ uri: { scheme: 'file', fsPath: path.join(tmp, 'gone') } }];
   errors.length = 0;
   await changePath(fakeServer);
   await waitFor('the server did not start', () => running().length === 1);
@@ -287,9 +321,12 @@ async function main() {
   assert.deepEqual(servers()[0].argv, ['lsp']);
   assert.deepEqual(errors, []);
 
-  // Two changes at once leave one server running.
+  // Two changes at once leave one server running, in the first workspace
+  // folder.
+  workspaceFolders = [{ uri: { scheme: 'file', fsPath: tmp } }];
   await Promise.all([changePath(fakeServer), changePath(fakeServer)]);
   await waitFor(`${running().length} servers are running`, () => running().length === 1);
+  assert.equal(fs.realpathSync(running()[0].cwd), fs.realpathSync(tmp));
   assert.equal(servers().length, 3);
   assert.deepEqual(errors, []);
   assert.equal(outputChannels, 1, 'each start made an output channel');

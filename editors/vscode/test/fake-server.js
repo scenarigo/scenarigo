@@ -1,5 +1,5 @@
 // A language server for the client test: it answers `lsp --help`, records
-// its arguments and pid when started, answers initialize (with an error when
+// its arguments, pid and working directory when started, answers initialize (with an error when
 // FAKE_INITIALIZE_ERROR is set, staying alive) and shutdown, and exits on
 // exit. FAKE_GARBAGE writes text that is not a message first, as a wrapper
 // script that prints something would. FAKE_CRASH_ONCE names a file: when it
@@ -15,7 +15,7 @@ if (process.argv.includes('--help')) {
   process.exit(0);
 }
 
-fs.appendFileSync(process.env.FAKE_SERVER_LOG, `${JSON.stringify({ pid: process.pid, argv: process.argv.slice(2) })}\n`);
+fs.appendFileSync(process.env.FAKE_SERVER_LOG, `${JSON.stringify({ pid: process.pid, argv: process.argv.slice(2), cwd: process.cwd() })}\n`);
 
 if (process.env.FAKE_EXIT_IF && fs.existsSync(process.env.FAKE_EXIT_IF)) {
   process.exit(1);

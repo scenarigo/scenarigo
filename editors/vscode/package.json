@@ -30,7 +30,7 @@
           "type": "string",
           "default": "scenarigo",
           "scope": "machine-overridable",
-          "markdownDescription": "The `scenarigo` binary: a name looked up in the `PATH`, or an absolute path (a leading `~` is the home directory). The extension starts `scenarigo lsp` with it. The language server stays silent on YAML files without a `schemaVersion` key."
+          "markdownDescription": "The `scenarigo` binary: a name looked up in the absolute directories of the `PATH`, or an absolute path (`~` and a leading `~/` are the home directory). The extension starts `scenarigo lsp` with it. The language server stays silent on YAML files without a `schemaVersion` key."
         }
       }
     },
