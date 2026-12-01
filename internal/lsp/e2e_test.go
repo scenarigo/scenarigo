@@ -346,8 +346,9 @@ func TestE2E_ConfigVarsFromDisk(t *testing.T) {
 
 // TestE2E_Neovim runs a full LSP session inside headless Neovim.
 // This tests the real editor integration: LSP client attach, completion,
-// hover, diagnostics, and diagnostics-after-edit — all driven by Neovim's
-// built-in LSP client with vim.lsp.start.
+// hover, diagnostics, diagnostics-after-edit, and the Run lens command of
+// the README — all driven by Neovim's built-in LSP client with
+// vim.lsp.start.
 func TestE2E_Neovim(t *testing.T) {
 	// Check that nvim is available.
 	nvimPath, err := exec.LookPath("nvim")

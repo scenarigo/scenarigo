@@ -88,7 +88,7 @@ operation: codeLens
 expect:
   codeLenses: []
 ---
-name: "a comment after a tab, an anchor and a tag"
+name: "a comment after a tab"
 document: "schemaVersion: scenario/v1\t# c\nsteps: []\n"
 operation: codeLens
 expect:
@@ -121,6 +121,98 @@ expect:
 name: "a tag before an anchor"
 document: |
   schemaVersion: !!str &v scenario/v1
+  steps: []
+operation: codeLens
+expect:
+  codeLenses: ["0:Run:scenarigo.runScenario"]
+---
+name: "a file that input.excludes of scenarigo.yaml matches is not run"
+files:
+  scenarigo.yaml: |
+    schemaVersion: config/v1
+    input:
+      excludes: ['\.ytt\.yaml$']
+path: scenarios/template.ytt.yaml
+document: |
+  #@ load("@ytt:data", "data")
+  ---
+  schemaVersion: scenario/v1
+  steps: []
+operation: codeLens
+expect:
+  codeLenses: []
+---
+name: "input.excludes matches the path from the directory of scenarigo.yaml"
+files:
+  scenarigo.yaml: |
+    schemaVersion: config/v1
+    input:
+      excludes: ['^scenarios/']
+path: scenarios/a.yaml
+document: |
+  schemaVersion: scenario/v1
+  steps: []
+operation: codeLens
+expect:
+  codeLenses: []
+---
+name: "a file that input.excludes does not match is run"
+files:
+  scenarigo.yaml: |
+    schemaVersion: config/v1
+    input:
+      excludes: ['\.ytt\.yaml$']
+path: scenarios/a.yaml
+document: |
+  schemaVersion: scenario/v1
+  steps: []
+operation: codeLens
+expect:
+  codeLenses: ["0:Run:scenarigo.runScenario"]
+---
+name: "the nearest scenarigo.yaml is the one that is used"
+files:
+  scenarigo.yaml: |
+    schemaVersion: config/v1
+    input:
+      excludes: ['a\.yaml$']
+  sub/scenarigo.yaml: |
+    schemaVersion: config/v1
+path: sub/a.yaml
+document: |
+  schemaVersion: scenario/v1
+  steps: []
+operation: codeLens
+expect:
+  codeLenses: ["0:Run:scenarigo.runScenario"]
+---
+name: "a scenarigo.yaml the loader rejects leaves the lens, so that the run shows why"
+files:
+  scenarigo.yaml: |
+    schemaVersion: config/v1
+    input:
+      excludes: ['(', '.*']
+path: a.yaml
+document: |
+  schemaVersion: scenario/v1
+  steps: []
+operation: codeLens
+expect:
+  codeLenses: ["0:Run:scenarigo.runScenario"]
+---
+name: "a file whose name is not .yaml or .yml is not run"
+path: a.eyaml
+document: |
+  schemaVersion: scenario/v1
+  steps: []
+operation: codeLens
+expect:
+  codeLenses: []
+---
+name: "a .YML name is run"
+path: a.YML
+document: |
+  schemaVersion: scenario/v1
   steps: []
 operation: codeLens
 expect:
