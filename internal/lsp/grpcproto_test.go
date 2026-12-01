@@ -149,9 +149,9 @@ func TestProtoManyDocuments(t *testing.T) {
 	})
 }
 
-// TestProtoAliases checks aliases as scenarigo resolves them: to the anchor
-// before them, also in an earlier document, and an alias being typed
-// elsewhere does not matter.
+// TestProtoAliases checks aliases as scenarigo resolves them, also to an
+// anchor in an earlier document, and an alias being typed elsewhere does not
+// matter.
 func TestProtoAliases(t *testing.T) {
 	text := `schemaVersion: scenario/v1
 anchors:
@@ -247,5 +247,80 @@ steps:
 	messages, _ := protoSession(t, text)
 	if !slices.Contains(messages, `unknown field "x" in b.R`) {
 		t.Errorf("the merged request of step 2 is not the last one of the document: %v", messages)
+	}
+}
+
+// protoServer returns a server whose workspace holds proto/a.proto with the
+// given text, and a function that returns the proto diagnostics of a
+// scenario in it.
+func protoServer(t *testing.T, proto string) func(text string) []string {
+	t.Helper()
+	root, file := newWorkspace(t)
+	writeFile(t, filepath.Join(uriToPath(root), "proto", "a.proto"), proto)
+	s := NewServer()
+	s.logger = log.New(io.Discard, "", 0)
+	s.rootURI = root
+	return func(text string) []string {
+		s.docs.Open(file("test.yaml"), 1, text)
+		return diagMessages(s.protoDiagnostics(s.docs.Get(file("test.yaml"))))
+	}
+}
+
+const recursiveProto = "syntax = \"proto3\";\npackage a;\nservice A { rpc M(Node) returns (Node); }\nmessage Node { string name = 1; repeated Node children = 2; }\n"
+
+const protoStepHead = "schemaVersion: scenario/v1\nsteps:\n  - protocol: grpc\n    request:\n      options: {proto: {imports: [proto], files: [a.proto]}}\n      service: a.A\n      method: M\n"
+
+// TestProtoSelfReferencingMessage checks a request message that holds
+// itself through an alias: its keys are checked once.
+func TestProtoSelfReferencingMessage(t *testing.T) {
+	diagnose := protoServer(t, recursiveProto)
+	if messages := diagnose(protoStepHead + "      message: &n {name: a, bogus: 1, children: [*n, *n]}\n"); !slices.Equal(messages, []string{`unknown field "bogus" in a.Node`}) {
+		t.Errorf("diagnostics = %v", messages)
+	}
+}
+
+// TestProtoMessageAliasBomb checks a request message whose aliases fan out
+// ten times per level: what an alias brings is checked once, so the warning
+// on the innermost message is reported once.
+func TestProtoMessageAliasBomb(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("schemaVersion: scenario/v1\nvars:\n  n0: &n0 {bogus: 1}\n")
+	for i := 1; i <= 5; i++ {
+		fmt.Fprintf(&b, "  n%d: &n%d {children: [%s]}\n", i, i, strings.TrimSuffix(strings.Repeat(fmt.Sprintf("*n%d, ", i-1), 10), ", "))
+	}
+	b.WriteString(strings.TrimPrefix(protoStepHead, "schemaVersion: scenario/v1\n") + "      message: *n5\n")
+	diagnose := protoServer(t, recursiveProto)
+	if messages := diagnose(b.String()); len(messages) != 1 {
+		t.Errorf("%d diagnostics, want 1", len(messages))
+	}
+}
+
+// TestProtoOptionsShareOneBudget gives many steps options whose aliases
+// expand to a little under the budget each, in a key the options do not
+// have: one request resolves at most maxResolvedValues values in all, so the
+// later steps get no proto support.
+func TestProtoOptionsShareOneBudget(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("schemaVersion: scenario/v1\nvars:\n  l0: &l0 proto\n")
+	for i := 1; i <= 4; i++ {
+		fmt.Fprintf(&b, "  l%d: &l%d [%s]\n", i, i, strings.TrimSuffix(strings.Repeat(fmt.Sprintf("*l%d, ", i-1), 10), ", "))
+	}
+	b.WriteString("steps:\n")
+	const steps = 20
+	for range steps {
+		b.WriteString("  - protocol: grpc\n    request:\n      options: {proto: {imports: [proto], files: [a.proto]}, unused: *l4}\n      service: a.A\n      method: M\n      message: {bogus: 1}\n")
+	}
+	diagnose := protoServer(t, recursiveProto)
+	if n := len(diagnose(b.String())); n == 0 || n >= steps {
+		t.Errorf("%d of %d steps were checked", n, steps)
+	}
+}
+
+// TestProtoYTTTemplate checks no message of a ytt template, whose branches
+// can set a field or a oneof once each.
+func TestProtoYTTTemplate(t *testing.T) {
+	diagnose := protoServer(t, "syntax = \"proto3\";\npackage a;\nservice A { rpc M(R) returns (R); }\nmessage R { oneof choice { string s = 1; int32 i = 2; } }\n")
+	if messages := diagnose(protoStepHead + "      message:\n        #@ if data.values.use_s:\n        s: a\n        #@ else:\n        i: 1\n        #@ end\n"); len(messages) != 0 {
+		t.Errorf("diagnostics = %v", messages)
 	}
 }
