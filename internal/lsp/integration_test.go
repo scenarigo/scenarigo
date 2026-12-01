@@ -2074,3 +2074,40 @@ func TestEditorSession_GRPCProtoKeyBeingTyped(t *testing.T) {
 		t.Errorf("email edits %+v, want 12:8-10 with \"email: \"", edit)
 	}
 }
+
+// TestEditorSession_RunLensReadsScenarigoYAMLFromDisk checks that the Run
+// lens follows input.excludes of scenarigo.yaml on disk, not of its unsaved
+// buffer: the clients save the scenario before they run it, and scenarigo
+// reads scenarigo.yaml from disk.
+func TestEditorSession_RunLensReadsScenarigoYAMLFromDisk(t *testing.T) {
+	scenario := "schemaVersion: scenario/v1\nsteps: []\n"
+	excluding := "schemaVersion: config/v1\ninput:\n  excludes: ['a\\.yaml$']\n"
+	plain := "schemaVersion: config/v1\n"
+	for _, tc := range []struct {
+		name, disk, buffer string
+		want               int
+	}{
+		{name: "the buffer drops the exclude", disk: excluding, buffer: plain, want: 0},
+		{name: "the buffer adds the exclude", disk: plain, buffer: excluding, want: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := newRunningTestClient(t)
+			root, file := newWorkspace(t)
+			if err := os.WriteFile(uriToPath(file("scenarigo.yaml")), []byte(tc.disk), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			client.initialize(1, root)
+			client.openDocument(file("scenarigo.yaml"), tc.buffer)
+			uri := file("a.yaml")
+			client.openDocument(uri, scenario)
+			client.sendRequest(2, "textDocument/codeLens", CodeLensParams{TextDocument: TextDocumentIdentifier{URI: uri}})
+			var lenses []CodeLens
+			if err := json.Unmarshal(client.readResponse(), &lenses); err != nil {
+				t.Fatal(err)
+			}
+			if len(lenses) != tc.want {
+				t.Errorf("got %d lenses, want %d", len(lenses), tc.want)
+			}
+		})
+	}
+}

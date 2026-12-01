@@ -186,7 +186,7 @@ operation: codeLens
 expect:
   codeLenses: ["0:Run:scenarigo.runScenario"]
 ---
-name: "a scenarigo.yaml the loader rejects leaves the lens, so that the run shows why"
+name: "an input.excludes pattern that does not compile leaves the lens, so that the run shows why"
 files:
   scenarigo.yaml: |
     schemaVersion: config/v1
@@ -217,3 +217,87 @@ document: |
 operation: codeLens
 expect:
   codeLenses: ["0:Run:scenarigo.runScenario"]
+---
+name: "the patterns before a null one are matched, as scenarigo does"
+files:
+  scenarigo.yaml: |
+    schemaVersion: config/v1
+    input:
+      excludes: ['a\.yaml$', ~]
+path: a.yaml
+document: |
+  schemaVersion: scenario/v1
+  steps: []
+operation: codeLens
+expect:
+  codeLenses: []
+---
+name: "a pattern after a null one is not matched: scenarigo stops there"
+files:
+  scenarigo.yaml: |
+    schemaVersion: config/v1
+    input:
+      excludes: [~, 'a\.yaml$']
+path: a.yaml
+document: |
+  schemaVersion: scenario/v1
+  steps: []
+operation: codeLens
+expect:
+  codeLenses: ["0:Run:scenarigo.runScenario"]
+---
+name: "a number pattern is read as scenarigo decodes it"
+files:
+  scenarigo.yaml: |
+    schemaVersion: config/v1
+    input:
+      excludes: [0x61, 1.50]
+path: 97.yaml
+document: |
+  schemaVersion: scenario/v1
+  steps: []
+operation: codeLens
+expect:
+  codeLenses: []
+---
+name: "a number pattern does not match its spelling"
+files:
+  scenarigo.yaml: |
+    schemaVersion: config/v1
+    input:
+      excludes: [0x61]
+path: 0x61.yaml
+document: |
+  schemaVersion: scenario/v1
+  steps: []
+operation: codeLens
+expect:
+  codeLenses: ["0:Run:scenarigo.runScenario"]
+---
+name: "a bool pattern is read as scenarigo decodes it"
+files:
+  scenarigo.yaml: |
+    schemaVersion: config/v1
+    input:
+      excludes: [TRUE]
+path: true.yaml
+document: |
+  schemaVersion: scenario/v1
+  steps: []
+operation: codeLens
+expect:
+  codeLenses: []
+---
+name: "a tagged pattern is read as scenarigo decodes it"
+files:
+  scenarigo.yaml: |
+    schemaVersion: config/v1
+    input:
+      excludes: [!!str 0x61]
+path: 97.yaml
+document: |
+  schemaVersion: scenario/v1
+  steps: []
+operation: codeLens
+expect:
+  codeLenses: []

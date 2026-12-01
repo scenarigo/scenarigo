@@ -7,8 +7,6 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/goccy/go-yaml/ast"
-
 	"github.com/scenarigo/scenarigo/internal/lsp/yamlutil"
 )
 
@@ -54,12 +52,12 @@ func (s *Server) handleCodeLens(req *Request) {
 var yamlFileName = regexp.MustCompile(`(?i)\.ya?ml$`)
 
 // runReads reports whether `scenarigo run <path>` reads the file, run from
-// the directory the clients choose: the nearest one with a scenarigo.yaml,
-// from the file up to its workspace folder. scenarigo skips a file whose
-// name is not .yaml or .yml, and one that input.excludes of that
-// scenarigo.yaml matches, and reports success with no output, so such a file
-// gets no lens. A scenarigo.yaml the server cannot read leaves the lens:
-// the run then shows what is wrong with it.
+// the directory the VS Code extension chooses: the nearest one with a
+// scenarigo.yaml, from the file up to its workspace folder. scenarigo skips
+// a file whose name is not .yaml or .yml, and one that input.excludes of
+// that scenarigo.yaml matches, and reports success with no output, so such
+// a file gets no lens. A scenarigo.yaml the server does not read (one larger
+// than readScannedFile reads) or cannot read leaves the lens.
 func (s *Server) runReads(path string) bool {
 	if path == "" || !yamlFileName.MatchString(path) {
 		return false
@@ -68,11 +66,13 @@ func (s *Server) runReads(path string) bool {
 	if !ok {
 		return true
 	}
-	text, _, ok := s.readConfigTextAt(dir)
+	// The clients save the scenario before they run it, not scenarigo.yaml:
+	// the run reads it from disk.
+	data, ok := readScannedFile(filepath.Join(dir, "scenarigo.yaml"))
 	if !ok {
 		return true
 	}
-	excludes, ok := configExcludes(text)
+	excludes, ok := configExcludes(string(data))
 	if !ok {
 		return true
 	}
@@ -97,11 +97,7 @@ func (s *Server) runDirectory(path string) (string, bool) {
 		stop = folderPath(folders[0])
 	}
 	for dir := filepath.Dir(path); ; dir = filepath.Dir(dir) {
-		config := filepath.Join(dir, "scenarigo.yaml")
-		if s.docs.GetByPath(config) != nil {
-			return dir, true
-		}
-		if _, err := os.Stat(config); err == nil {
+		if _, err := os.Stat(filepath.Join(dir, "scenarigo.yaml")); err == nil {
 			return dir, true
 		}
 		if dir == stop || filepath.Dir(dir) == dir {
@@ -112,28 +108,40 @@ func (s *Server) runDirectory(path string) (string, bool) {
 
 // configExcludes reads input.excludes of a scenarigo.yaml as the loader
 // does, or reports false when it cannot: the file does not parse, has more
-// than one document, or holds a pattern that is not a scalar or does not
-// compile.
+// than one document, or holds a pattern that the loader cannot decode or
+// compile, which fails the run visibly. scenarigo matches the patterns in
+// order and panics on a null one, so only the patterns before the first
+// null one are returned.
 func configExcludes(text string) ([]*regexp.Regexp, bool) {
 	parsed := yamlutil.Parse(text)
 	if parsed == nil || parsed.File == nil || len(parsed.File.Docs) != 1 {
 		return nil, false
 	}
 	var out []*regexp.Regexp
-	read := true
+	read, null := true, false
 	for v, d := range yamlDocuments(parsed.File) {
 		node := v.configEntryValue(v.configEntryValue(d.Body, "input"), "excludes")
 		for _, e := range v.sequence(node) {
-			switch v.unwrap(e).(type) {
-			case *ast.StringNode, *ast.IntegerNode, *ast.FloatNode, *ast.BoolNode, *ast.LiteralNode:
-			default:
-				return nil, false
-			}
-			re, err := regexp.Compile(v.stringValue(e))
+			budget := maxResolvedValues
+			value, err := (&resolver{view: v, budget: &budget}).value(e)
 			if err != nil {
 				return nil, false
 			}
-			out = append(out, re)
+			if value == nil {
+				null = true
+				continue
+			}
+			var pattern string
+			if err := remarshal(value, &pattern); err != nil {
+				return nil, false
+			}
+			re, err := regexp.Compile(pattern)
+			if err != nil {
+				return nil, false
+			}
+			if !null {
+				out = append(out, re)
+			}
 		}
 		read = !v.cutShort
 	}
