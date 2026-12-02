@@ -88,9 +88,21 @@ func TestDiagnostics_AliasedStepsAreCheckedOnce(t *testing.T) {
 	head := "schemaVersion: scenario/v1\nanchors:\n  s: &s\n    vars:\n" + vars.String() + "steps:\n"
 	for name, step := range map[string]string{"alias": "  - *s\n", "merge": "  - <<: *s\n"} {
 		t.Run(name, func(t *testing.T) {
-			diags := diagnosticsWithin(t, 10*time.Second, head+strings.Repeat(step, n))
+			text := head + strings.Repeat(step, n)
+			diags := diagnosticsWithin(t, 10*time.Second, text)
 			if len(diags) != n {
 				t.Errorf("expected %d diagnostics, got %d", n, len(diags))
+			}
+			// The time above depends on the machine; the allocation does
+			// not, and grows with n times n when each step redoes the work
+			// of the mapping it aliases.
+			if raceEnabled {
+				return
+			}
+			root := t.TempDir()
+			uri := pathToURI(filepath.Join(root, "aliased.yaml"))
+			if got := measureAllocation(openOp(t, perfServer(root), []string{uri}, []string{text})); got.bytes > 16<<20 {
+				t.Errorf("opening the document allocates %d bytes, want at most %d", got.bytes, 16<<20)
 			}
 		})
 	}
