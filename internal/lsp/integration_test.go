@@ -1,6 +1,7 @@
 package lsp
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -2072,5 +2073,43 @@ func TestEditorSession_GRPCProtoKeyBeingTyped(t *testing.T) {
 	}
 	if edit := list.Items[i].TextEdit; edit == nil || edit.Range.Start.Character != 8 || edit.Range.End.Character != 10 || edit.NewText != "email: " {
 		t.Errorf("email edits %+v, want 12:8-10 with \"email: \"", edit)
+	}
+}
+
+// TestEditorSession_RunLensReadsScenarigoYAMLFromDisk checks that the Run
+// lens follows input.excludes of scenarigo.yaml on disk, not of its unsaved
+// buffer: the clients save the scenario before they run it, and scenarigo
+// reads scenarigo.yaml from disk.
+func TestEditorSession_RunLensReadsScenarigoYAMLFromDisk(t *testing.T) {
+	scenario := "schemaVersion: scenario/v1\nsteps: []\n"
+	excluding := "schemaVersion: config/v1\ninput:\n  excludes: ['a\\.yaml$']\n"
+	plain := "schemaVersion: config/v1\n"
+	for _, tc := range []struct {
+		name, disk, buffer, bufferPath, scenarioPath string
+		want                                         int
+	}{
+		{name: "the buffer drops the exclude", disk: excluding, buffer: plain, want: 0},
+		{name: "the buffer adds the exclude", disk: plain, buffer: excluding, want: 1},
+		{name: "a buffer not on disk is not a directory to run from", disk: excluding, buffer: plain, bufferPath: "sub/scenarigo.yaml", scenarioPath: "sub/a.yaml", want: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := newRunningTestClient(t)
+			root, file := newWorkspace(t)
+			if err := os.WriteFile(uriToPath(file("scenarigo.yaml")), []byte(tc.disk), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			client.initialize(1, root)
+			client.openDocument(file(cmp.Or(tc.bufferPath, "scenarigo.yaml")), tc.buffer)
+			uri := file(cmp.Or(tc.scenarioPath, "a.yaml"))
+			client.openDocument(uri, scenario)
+			client.sendRequest(2, "textDocument/codeLens", CodeLensParams{TextDocument: TextDocumentIdentifier{URI: uri}})
+			var lenses []CodeLens
+			if err := json.Unmarshal(client.readResponse(), &lenses); err != nil {
+				t.Fatal(err)
+			}
+			if len(lenses) != tc.want {
+				t.Errorf("got %d lenses, want %d", len(lenses), tc.want)
+			}
+		})
 	}
 }
