@@ -28,10 +28,26 @@ type scanner struct {
 }
 
 func newScanner(r io.Reader) *scanner {
+	return newScannerSize(r, readerSize(r))
+}
+
+func newScannerSize(r io.Reader, size int) *scanner {
 	return &scanner{
-		r:   bufio.NewReader(r),
+		r:   bufio.NewReaderSize(r, size),
 		pos: 1,
 	}
+}
+
+// readerSize returns the size of the read buffer for r: what is left in a
+// reader that knows it (strings.Reader, bytes.Reader), up to bufio's default.
+// A template is often a few bytes, parsed once per value, and the default
+// buffer is 4 KiB.
+func readerSize(r io.Reader) int {
+	const defaultSize = 4096
+	if l, ok := r.(interface{ Len() int }); ok && l.Len() < defaultSize {
+		return l.Len()
+	}
+	return defaultSize
 }
 
 func (s *scanner) read() rune {

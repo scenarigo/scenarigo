@@ -405,10 +405,10 @@ func TestAllocationBounds(t *testing.T) {
 		t.Skip("the race detector changes allocations")
 	}
 	bounds := map[string]allocation{
-		"open/examples":              {bytes: 4_300_000, objects: 67_000},
-		"open/100KiB":                {bytes: 25_000_000, objects: 302_000},
-		"change/examples":            {bytes: 7_100_000, objects: 97_000},
-		"change/100KiB":              {bytes: 25_000_000, objects: 302_000},
+		"open/examples":              {bytes: 3_900_000, objects: 67_000},
+		"open/100KiB":                {bytes: 16_900_000, objects: 302_000},
+		"change/examples":            {bytes: 4_200_000, objects: 97_000},
+		"change/100KiB":              {bytes: 16_900_000, objects: 302_000},
 		"complete value/examples":    {bytes: 273_000, objects: 2_400},
 		"complete value/100KiB":      {bytes: 534_000, objects: 150},
 		"complete template/examples": {bytes: 193_000, objects: 1_500},

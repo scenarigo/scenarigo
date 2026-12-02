@@ -117,7 +117,7 @@ func (s *Server) walkTemplates(doc *document, diags *[]Diagnostic, hooks templat
 		return
 	}
 	docPath := uriToPath(doc.URI)
-	c := &templateChecker{text: doc.Text, lines: newLineIndex(doc.Text), diags: diags, walked: map[ast.Node]bool{}, hooks: hooks}
+	c := &templateChecker{text: doc.Text, lines: linesOf(doc.Text), diags: diags, walked: map[ast.Node]bool{}, hooks: hooks}
 	var includers *includerScope
 	c.includers = func() includerScope {
 		if includers == nil {
@@ -175,20 +175,29 @@ func (s *Server) checkScenario(c *templateChecker, body []*ast.MappingValueNode,
 		c.defs = defs
 		c.walkShared(v.entryValue(entries, "if"))
 		c.walkShared(v.entryValue(entries, nsVars))
-		stepVars := defs.addNew(defs.vars, v.keys(v.entryValue(entries, nsVars)))
-		c.walkShared(v.entryValue(entries, nsSecrets))
-		stepSecrets := defs.addNew(defs.secrets, v.keys(v.entryValue(entries, nsSecrets)))
+		secrets := v.entryValue(entries, nsSecrets)
 		include := v.stringValue(v.entryValue(entries, "include"))
+		var evaluated []ast.Node
 		if include == "" { // the runner returns before the other fields
-			for _, n := range v.entryValues(entries, stepEvaluatedFields) {
-				c.walkShared(n)
-			}
+			evaluated = v.entryValues(entries, stepEvaluatedFields)
+		}
+		bind := v.entryValue(entries, "bind")
+		// The names of a step serve only the nodes still to check: steps that
+		// alias one mapping have none after the first, and adding its names
+		// for each of them made those scenarios quadratic.
+		var stepVars, stepSecrets []string
+		if !c.allWalked(secrets, bind) || !c.allWalked(evaluated...) {
+			stepVars = defs.addNew(defs.vars, v.keys(v.entryValue(entries, nsVars)))
+			c.walkShared(secrets)
+			stepSecrets = defs.addNew(defs.secrets, v.keys(secrets))
+		}
+		for _, n := range evaluated {
+			c.walkShared(n)
 		}
 
 		// The bind of an include step reads the final context of the
 		// included scenario: its steps instead of these ones, and its vars
 		// on top of these.
-		bind := v.entryValue(entries, "bind")
 		if include != "" {
 			included, ok := templateDefinitions{}, false
 			if docPath != "" {
@@ -350,6 +359,16 @@ func (c *templateChecker) walkShared(node ast.Node) {
 	}
 	c.walked[node] = true
 	c.walkYAML(node)
+}
+
+// allWalked reports whether walkShared has checked every node of nodes.
+func (c *templateChecker) allWalked(nodes ...ast.Node) bool {
+	for _, n := range nodes {
+		if n != nil && !c.walked[n] {
+			return false
+		}
+	}
+	return true
 }
 
 // walkMerged checks a mapping with merge keys. Of a key written twice, it
