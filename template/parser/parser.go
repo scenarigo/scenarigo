@@ -22,7 +22,7 @@ type Parser struct {
 func NewParser(r io.Reader) *Parser {
 	cal := &posCalculator{}
 	return &Parser{
-		s:   newScanner(io.TeeReader(r, cal)),
+		s:   newScannerSize(io.TeeReader(r, cal), readerSize(r)),
 		cal: cal,
 	}
 }
