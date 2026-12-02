@@ -117,7 +117,7 @@ func (s *Server) walkTemplates(doc *document, diags *[]Diagnostic, hooks templat
 		return
 	}
 	docPath := uriToPath(doc.URI)
-	c := &templateChecker{text: doc.Text, lines: newLineIndex(doc.Text), diags: diags, walked: map[ast.Node]bool{}, hooks: hooks}
+	c := &templateChecker{text: doc.Text, lines: linesOf(doc.Text), diags: diags, walked: map[ast.Node]bool{}, hooks: hooks}
 	var includers *includerScope
 	c.includers = func() includerScope {
 		if includers == nil {
