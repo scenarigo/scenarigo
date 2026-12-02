@@ -63,10 +63,12 @@ func (s *Server) configYTT() configYTT {
 // aliases of protocol options out in full, and copies what merge keys bring
 // over the whole document, before it fills a struct. Like the loader, it
 // takes a configuration of one document: every document of a file can merge
-// what the ones before it hold.
+// what the ones before it hold. A configuration with an alias is out of
+// scope: the loader resolves an alias by the order in which it decodes the
+// fields of its type, not by the text, and expands it without a bound.
 func configYTTOf(text string) configYTT {
 	read := yttUnknown
-	if parsed := yamlutil.Parse(text); parsed != nil && parsed.File != nil && len(parsed.File.Docs) == 1 {
+	if parsed := yamlutil.Parse(text); parsed != nil && parsed.File != nil && len(parsed.File.Docs) == 1 && !hasAlias(parsed.File.Docs[0]) {
 		for v, d := range yamlDocuments(parsed.File) {
 			read = v.readYTT(d.Body)
 		}
@@ -80,7 +82,7 @@ func configYTTOf(text string) configYTT {
 // readYTT reads input.yaml.ytt.enabled of a configuration document: a scalar
 // other than false, null and the empty string enables ytt, which only refuses
 // more where the loader rejects the value. The keys are read as the loader
-// decodes them: a key under "?", a tag, an anchor or an alias names the key it
+// decodes them: a key under "?", a tag or an anchor names the key it
 // resolves to, and a tagged merge key merges.
 func (v *yamlView) readYTT(body ast.Node) configYTT {
 	node := body
