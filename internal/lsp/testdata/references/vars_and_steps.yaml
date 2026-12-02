@@ -91,3 +91,89 @@ document: |
 operation: references
 expect:
   referenceCount: 3
+---
+name: "references inside calls, operators and left arrow functions"
+document: |
+  schemaVersion: scenario/v1
+  vars:
+    $0user: alice
+  steps:
+    - protocol: http
+      request:
+        method: GET
+        url: '{{vars.user ?? "x"}}/{{size(vars.user)}}/{{plugins.p.F(vars.user, vars.other)}}'
+      expect:
+        body:
+          name: '{{vars.users}}'
+          '{{assert.contains <-}}': '{{vars.user}}'
+          note: '{{"vars.user"}}'
+operation: references
+expect:
+  referenceCount: 5
+---
+name: "references from a name inside a call"
+document: |
+  schemaVersion: scenario/v1
+  vars:
+    user: alice
+  steps:
+    - protocol: http
+      request:
+        method: GET
+        url: '{{size(vars.us$0er)}}/{{vars.user}}'
+operation: references
+expect:
+  referenceCount: 3
+---
+name: "references to a name with other letters"
+document: |
+  schemaVersion: scenario/v1
+  vars:
+    $0名前: b
+  steps:
+    - protocol: http
+      request:
+        method: GET
+        url: '{{vars.名前}}/{{vars.名前2}}'
+operation: references
+expect:
+  referenceCount: 2
+---
+name: "a quoted step id with a comment finds its references from the id"
+document: |
+  schemaVersion: scenario/v1
+  steps:
+    - id: "lo$0gin" # the login step
+      protocol: http
+    - protocol: http
+      request:
+        url: "{{steps.login.result}}"
+operation: references
+expect:
+  referenceCount: 2
+---
+name: "a quoted step id with a comment finds its references from the id key"
+document: |
+  schemaVersion: scenario/v1
+  steps:
+    - i$0d: "login" # the login step
+      protocol: http
+    - protocol: http
+      request:
+        url: "{{steps.login.result}}"
+operation: references
+expect:
+  referenceCount: 2
+---
+name: "a reference finds a quoted step id with a comment"
+document: |
+  schemaVersion: scenario/v1
+  steps:
+    - id: "login" # the login step
+      protocol: http
+    - protocol: http
+      request:
+        url: "{{steps.lo$0gin.result}}"
+operation: references
+expect:
+  referenceCount: 2
