@@ -14,6 +14,9 @@ import (
 // aliases resolve to the anchors of their document and those before it, and
 // merge keys (<<: *base) add the entries of the merged mappings. An alias to an
 // anchor written later in its document resolves too, which the loader rejects.
+// An anchor name defined twice in a document resolves to the definition written
+// last in the text; the loader can take the other, since it registers anchors
+// in the order in which it decodes the fields of its type.
 type yamlView struct {
 	anchors map[string]ast.Node
 	// cutShort records that unwrap gave up on a node at maxAliasDepth, where
@@ -236,4 +239,21 @@ func documentFields(v *yamlView, node ast.Node) []*yamlschema.FieldInfo {
 		}
 	}
 	return fields
+}
+
+// hasAlias reports whether node holds an alias.
+func hasAlias(node ast.Node) bool {
+	f := &aliasFinder{}
+	ast.Walk(f, node)
+	return f.found
+}
+
+type aliasFinder struct{ found bool }
+
+func (f *aliasFinder) Visit(node ast.Node) ast.Visitor {
+	if _, ok := node.(*ast.AliasNode); ok {
+		f.found = true
+		return nil
+	}
+	return f
 }

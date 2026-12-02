@@ -1062,13 +1062,10 @@ name: "ytt enabled through a tagged merge key stops the rename"
 files:
   scenarigo.yaml: |
     schemaVersion: config/v1
-    vars:
-      on: &on
-        enabled: true
     input:
       yaml:
         ytt:
-          !!merge <<: *on
+          !!merge <<: {enabled: true}
 document: |
   schemaVersion: scenario/v1
   vars:
@@ -1103,7 +1100,7 @@ newName: account
 expect:
   renameEdits: ["2:2-6", "7:19-23"]
 ---
-name: "ytt enabled next to nested aliases in scenarigo.yaml stops the rename"
+name: "ytt enabled next to nested aliases in scenarigo.yaml stops the rename as unreadable"
 files:
   scenarigo.yaml: |
     schemaVersion: config/v1
@@ -1168,9 +1165,9 @@ document: |
 operation: rename
 newName: account
 expect:
-  renameError: "enables ytt"
+  renameError: "mentions ytt and the server cannot read whether it enables it"
 ---
-name: "ytt enabled next to merge keys under merge keys in scenarigo.yaml stops the rename"
+name: "ytt enabled next to merge keys under merge keys in scenarigo.yaml stops the rename as unreadable"
 files:
   scenarigo.yaml: |
     schemaVersion: config/v1
@@ -1232,7 +1229,7 @@ document: |
 operation: rename
 newName: account
 expect:
-  renameError: "enables ytt"
+  renameError: "mentions ytt and the server cannot read whether it enables it"
 ---
 name: "ytt disabled in a scenarigo.yaml the loader rejects for another reason does not stop the rename"
 files:
