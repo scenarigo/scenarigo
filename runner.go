@@ -362,7 +362,7 @@ func (r *Runner) runScenarios(ctx *context.Context, scns []*schema.Scenario, bas
 			}
 
 			_ = RunScenario(ctx, scn)
-		}, scn.Retry)
+		}, retryPolicy(scn.Retry))
 	}
 }
 

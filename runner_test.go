@@ -11,7 +11,9 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/sergi/go-diff/diffmatchpatch"
@@ -382,6 +384,75 @@ steps:
 			}
 			if got != test.expect {
 				t.Errorf("expect %q but got %q", test.expect, got)
+			}
+		})
+	}
+}
+
+func TestRunner_MaxParallel(t *testing.T) {
+	const (
+		maxParallel = 2
+		files       = 12
+	)
+	tests := map[string]struct {
+		retry string
+	}{
+		"without retry": {},
+		"with retry": {
+			retry: `
+retry:
+  constant:
+    interval: 1ms
+    maxRetries: 1
+`,
+		},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			for i := range files {
+				path := filepath.Join(dir, fmt.Sprintf("%02d.yaml", i))
+				if err := os.WriteFile(path, []byte(test.retry+`
+steps:
+  - ref: '{{plugins.track}}'
+`), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			runner, err := NewRunner(WithScenarios(dir))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			var (
+				mu      sync.Mutex
+				running int
+				peak    int
+				b       bytes.Buffer
+			)
+			ok := reporter.Run(func(rptr reporter.Reporter) {
+				ctx := context.New(rptr).WithPlugins(map[string]any{
+					"track": plugin.StepFunc(func(ctx *context.Context, step *schema.Step) *context.Context {
+						mu.Lock()
+						running++
+						peak = max(peak, running)
+						mu.Unlock()
+						// A step that returns at once could end before the next scenario starts,
+						// and an excess of running scenarios would go unnoticed.
+						time.Sleep(20 * time.Millisecond)
+						mu.Lock()
+						running--
+						mu.Unlock()
+						return ctx
+					}),
+				})
+				runner.Run(ctx)
+			}, reporter.WithMaxParallel(maxParallel), reporter.WithWriter(&b))
+			if !ok {
+				t.Fatalf("scenario failed:\n%s", b.String())
+			}
+			if peak > maxParallel {
+				t.Errorf("%d scenarios ran at the same time, but the maximum is %d", peak, maxParallel)
 			}
 		})
 	}

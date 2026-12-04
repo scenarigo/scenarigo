@@ -118,6 +118,20 @@ func createTempScenario(t *testing.T, scenario string) string {
 	return f.Name()
 }
 
+func TestRetryPolicy(t *testing.T) {
+	t.Run("nil", func(t *testing.T) {
+		if got := retryPolicy(nil); got != nil {
+			t.Errorf("expected a nil interface but got %#v", got)
+		}
+	})
+	t.Run("not nil", func(t *testing.T) {
+		policy := &schema.RetryPolicy{}
+		if got := retryPolicy(policy); got != reporter.RetryPolicy(policy) {
+			t.Errorf("expected %#v but got %#v", policy, got)
+		}
+	})
+}
+
 func TestExecuteIf(t *testing.T) {
 	t.Run("success", func(t *testing.T) {
 		tests := map[string]struct {
