@@ -12,6 +12,8 @@ func RunWithRetry(ctx context.Context, r Reporter, name string, f func(Reporter)
 }
 
 // RetryPolicy is an interface for the retry backoff policies.
+// Build can be called more than once for one node. The backoff.BackOff, the context
+// and the cancel function of one call must not share state with those of another call.
 type RetryPolicy interface {
 	Build(context.Context) (context.Context, func(), backoff.BackOff, error)
 }
