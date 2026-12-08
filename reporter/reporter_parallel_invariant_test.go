@@ -147,6 +147,10 @@ type invariantProbe struct {
 	inSection  int
 	violations []string
 	registered []registered
+
+	// events are the steps of the run that the context's mutex orders, in that order.
+	// The context's mutex guards them.
+	events []probeEvent
 }
 
 // registered is test code that the reporter has to run exactly once.
@@ -155,19 +159,34 @@ type registered struct {
 	runs  int
 }
 
+// probeEvent is a change of the counters of the test context, or the start of a section.
+type probeEvent struct {
+	slot slotEvent // empty for a section
+	node *treeNode // the node of the section
+	part string    // which section of the node
+}
+
+// The sections of a node.
+const (
+	sectionBefore  = "before children"
+	sectionAfter   = "after children"
+	sectionCleanup = "cleanup"
+)
+
 // section checks that every section in progress holds a count of the limit. A count is
 // acquired before a section starts and given back after it ends, so the check has no false
 // positive. A section contains no child run, so a parent blocked in Run is never in one.
-func (p *invariantProbe) section(label string) {
+func (p *invariantProbe) section(n *treeNode, part string) {
 	p.mu.Lock()
 	p.inSection++
 	p.ctx.m.Lock()
 	running, limit := p.ctx.running, p.ctx.maxParallel
+	p.events = append(p.events, probeEvent{node: n, part: part})
 	p.ctx.m.Unlock()
 	if p.inSection > running || running > limit {
 		p.violations = append(p.violations, fmt.Sprintf(
-			"%s: expect sections in progress <= running count <= limit but got %d, %d, %d",
-			label, p.inSection, running, limit))
+			"%s %s: expect sections in progress <= running count <= limit but got %d, %d, %d",
+			n.name, part, p.inSection, running, limit))
 	}
 	p.mu.Unlock()
 
@@ -227,7 +246,7 @@ func (p *invariantProbe) body(r Reporter, n *treeNode, attempt int) {
 	if n.parallel == parallelFirst {
 		r.Parallel()
 	}
-	p.section(n.name + " before children")
+	p.section(n, sectionBefore)
 	if n.parallel == parallelAfterSection {
 		r.Parallel()
 	}
@@ -242,7 +261,7 @@ func (p *invariantProbe) body(r Reporter, n *treeNode, attempt int) {
 		ran := p.expectRun(fmt.Sprintf("cleanup %d of %s", i, n.name))
 		r.Cleanup(func() {
 			ran()
-			p.section(n.name + " cleanup")
+			p.section(n, sectionCleanup)
 			switch end {
 			case endFail:
 				r.Fail()
@@ -254,7 +273,7 @@ func (p *invariantProbe) body(r Reporter, n *treeNode, attempt int) {
 	for _, c := range n.children {
 		p.run(r, c)
 	}
-	p.section(n.name + " after children")
+	p.section(n, sectionAfter)
 	last()
 	if attempt <= n.failAttempts {
 		r.FailNow()
@@ -279,7 +298,7 @@ func TestParallel_RandomTrees(t *testing.T) {
 				g := &treeGenerator{rng: rand.New(rand.NewPCG(uint64(limit), seed))} //nolint:gosec // reproducible test input
 				root := g.node(0, false)
 				root.name = "root"
-				if !runTree(t, fmt.Sprintf("seed=%d", seed), limit, root) {
+				if _, ended := runTree(t, fmt.Sprintf("seed=%d", seed), limit, root); !ended {
 					t.Fatalf("stopped at seed=%d because its run did not end", seed)
 				}
 			}
@@ -288,12 +307,14 @@ func TestParallel_RandomTrees(t *testing.T) {
 }
 
 // runTree runs root as the subtest name with the parallel limit and checks the run.
-// It returns false if the run did not end. The caller has to stop then: the goroutines of
-// a blocked run never end, so they would pile up.
-func runTree(t *testing.T, name string, limit int, root *treeNode) bool {
+// It returns the events of the run, and whether the run ended. If it did not, the caller has
+// to stop: the goroutines of a blocked run never end, so they would pile up.
+// A subtest that -run or -skip filters out does not start: its events are nil, which the
+// events of a run that ended never are, and it counts as ended.
+func runTree(t *testing.T, name string, limit int, root *treeNode) ([]probeEvent, bool) {
 	t.Helper()
-	// A subtest that -run or -skip filters out does not start.
 	var started, ended bool
+	var events []probeEvent
 	t.Run(name, func(t *testing.T) {
 		started = true
 		defer func() {
@@ -303,6 +324,7 @@ func runTree(t *testing.T, name string, limit int, root *treeNode) bool {
 		}()
 		ctx := newTestContext(WithMaxParallel(limit), WithWriter(io.Discard))
 		p := &invariantProbe{ctx: ctx}
+		ctx.onSlotEvent = func(e slotEvent) { p.events = append(p.events, probeEvent{slot: e}) }
 		// Every other expectation is registered by code that the reporter runs,
 		// so without this one a reporter that runs nothing passes.
 		called := p.expectRun("function of root")
@@ -332,6 +354,9 @@ func runTree(t *testing.T, name string, limit int, root *treeNode) bool {
 		if got, expect := ctx.waitings(), int64(0); got != expect {
 			t.Errorf("expect %d waiting tests but got %d", expect, got)
 		}
+		ctx.m.Lock()
+		events = append([]probeEvent{}, p.events...)
+		ctx.m.Unlock()
 	})
-	return !started || ended
+	return events, !started || ended
 }
