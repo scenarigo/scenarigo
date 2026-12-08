@@ -430,6 +430,11 @@ steps:
 				peak    int
 				b       bytes.Buffer
 			)
+			// There are more scenarios than the limit, so as many as the limit must be in the
+			// step at once. A scenario in the step waits for that, which makes a run that
+			// starts scenarios one at a time fail without depending on timing; the shared
+			// deadline gives up once for every scenario instead of once per scenario.
+			deadline := time.Now().Add(10 * time.Second)
 			ok := reporter.Run(func(rptr reporter.Reporter) {
 				ctx := context.New(rptr).WithPlugins(map[string]any{
 					"track": plugin.StepFunc(func(ctx *context.Context, step *schema.Step) *context.Context {
@@ -437,6 +442,15 @@ steps:
 						running++
 						peak = max(peak, running)
 						mu.Unlock()
+						for {
+							mu.Lock()
+							reached := peak >= maxParallel
+							mu.Unlock()
+							if reached || time.Now().After(deadline) {
+								break
+							}
+							time.Sleep(time.Millisecond)
+						}
 						// A step that returns at once could end before the next scenario starts,
 						// and an excess of running scenarios would go unnoticed.
 						time.Sleep(20 * time.Millisecond)
@@ -453,6 +467,9 @@ steps:
 			}
 			if peak > maxParallel {
 				t.Errorf("%d scenarios ran at the same time, but the maximum is %d", peak, maxParallel)
+			}
+			if peak < maxParallel {
+				t.Errorf("only %d scenarios ran at the same time, but %d can", peak, maxParallel)
 			}
 		})
 	}
