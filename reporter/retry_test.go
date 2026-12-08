@@ -2,6 +2,8 @@ package reporter
 
 import (
 	"context"
+	"fmt"
+	"io"
 	"testing"
 	"time"
 
@@ -100,6 +102,48 @@ func TestRunWithRetry_Parallel(t *testing.T) {
 			}, retryPolicy)
 		}, retryPolicy)
 	})
+}
+
+func TestRunWithRetry_ParallelCount(t *testing.T) {
+	// Check the running count after the run, not the number of tests running at once.
+	// A count that is released twice for one acquisition is exposed by the final value
+	// whatever the timing, while the peak depends on how the goroutines are scheduled.
+	tests := map[string]struct {
+		failures int
+	}{
+		"succeed on the first attempt": {
+			failures: 0,
+		},
+		"succeed after a retry": {
+			failures: 1,
+		},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			ctx := newTestContext(WithMaxParallel(2), WithWriter(io.Discard))
+			r := runWithTestContext(func(r Reporter) {
+				for i := range 8 {
+					r.Run(fmt.Sprintf("file%d", i), func(r Reporter) {
+						r.Parallel()
+						var attempts int
+						RunWithRetry(context.Background(), r, "scenario", func(r Reporter) {
+							r.Parallel()
+							attempts++
+							if attempts <= test.failures {
+								r.Fatal("fail")
+							}
+						}, &constantRetryPolicy{interval: time.Microsecond, maxRetries: 1})
+					})
+				}
+			}, ctx)
+			if r.Failed() {
+				t.Fatal("run failed")
+			}
+			if expect, got := 1, ctx.running; got != expect {
+				t.Errorf("expect the running count to return to %d but got %d", expect, got)
+			}
+		})
+	}
 }
 
 type constantRetryPolicy struct {
