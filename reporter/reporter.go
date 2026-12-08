@@ -185,6 +185,7 @@ type reporter struct {
 
 	testing              bool
 	retryPolicy          RetryPolicy
+	retry                *retryState // guarded by m
 	retryable            bool
 	noFailurePropagation bool
 
@@ -196,6 +197,36 @@ type reporter struct {
 	nodeKind      NodeKind
 	scenarioIndex *int
 	stepIndex     *int
+}
+
+// retryState is a built RetryPolicy.
+type retryState struct {
+	// ctx ends the wait between two attempts.
+	ctx     context.Context
+	cancel  func()
+	backOff backoff.BackOff
+	// counting is set once an attempt has failed, that is, once backOff holds a retry count.
+	counting bool
+	// restartErr is the error of the Build call that should have replaced this state.
+	restartErr error
+}
+
+func newRetryState(p RetryPolicy) (*retryState, error) {
+	ctx, cancel, b, err := p.Build(context.Background())
+	if err != nil {
+		return nil, err
+	}
+	b.Reset()
+	// The context inside the BackOff comes first because backoff.RetryNotifyWithData,
+	// which ran the retries before, used that one. A BackOff without a context falls back
+	// to the context that Build returns.
+	if bc, ok := b.(backoff.BackOffContext); ok {
+		ctx = bc.Context()
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return &retryState{ctx: ctx, cancel: cancel, backOff: b}, nil
 }
 
 // runOptions carries per-node settings that the public Run API cannot express.
@@ -339,6 +370,9 @@ func (r *reporter) Parallel() {
 	r.done <- true     // Release calling test.
 	<-r.parent.barrier // Wait for the parent test to complete.
 	r.context.waitParallel()
+	if r.retryPolicy != nil {
+		r.restartRetry()
+	}
 
 	if r.context.verbose {
 		r.context.printf("=== CONT  %s\n", r.goTestName)
@@ -441,16 +475,22 @@ func (r *reporter) run(f func(r Reporter)) {
 	if r.retryPolicy == nil {
 		r.runFunc(f)
 	} else {
-		_, cancel, b, err := r.retryPolicy.Build(context.Background())
+		first, err := newRetryState(r.retryPolicy)
 		if err != nil {
 			r.Fatalf("invalid retry policy: %s", err)
 		}
-		defer cancel()
+		r.m.Lock()
+		r.retry = first
+		r.m.Unlock()
+		defer func() {
+			r.currentRetry().cancel()
+		}()
+		// Not backoff.RetryNotifyWithData: it reads the BackOff and its context once,
+		// so it would not see the policy that Parallel builds again.
 		var retried bool
-		attempt := 0
-		child, err := backoff.RetryNotifyWithData(func() (*reporter, error) {
-			attempt++
-			child := r.spawn("retryable")
+		var child *reporter
+		for attempt := 1; ; attempt++ {
+			child = r.spawn("retryable")
 			child.name = r.name
 			child.goTestName = r.goTestName
 			child.depth = r.depth
@@ -459,29 +499,101 @@ func (r *reporter) run(f func(r Reporter)) {
 			// See Parallel().
 			go child.run(f)
 			<-child.done
-			if child.Failed() {
-				return child, errors.New("failed")
+			if !child.Failed() {
+				break
 			}
-			return child, nil
-		}, b, func(err error, d time.Duration) {
+			state, restartErr := r.retryAfterFailure()
+			if restartErr != nil {
+				r.Errorf("invalid retry policy: %s", restartErr)
+				break
+			}
+			d := state.backOff.NextBackOff()
+			if d == backoff.Stop {
+				break
+			}
 			retried = true
 			r.recordRetry(attempt)
 			r.Logf("retry after %s", d)
-		})
+			if !sleepContext(state.ctx, d) {
+				break
+			}
+		}
 		r.noFailurePropagation = child.noFailurePropagation
-		if retried && err != nil {
+		if retried && child.Failed() {
 			r.Error("retry limit exceeded")
 		}
 		r.logs.append(child.logs)
 		r.appendChildren(child.children...)
-		if err != nil {
-			if child.Failed() {
-				r.FailNow()
-			}
+		if child.Failed() {
+			r.FailNow()
 		}
 		if child.Skipped() {
 			r.SkipNow()
 		}
+	}
+}
+
+func (r *reporter) currentRetry() *retryState {
+	r.m.Lock()
+	defer r.m.Unlock()
+	return r.retry
+}
+
+// retryAfterFailure returns the state that decides whether the node is retried,
+// and the error of a restart that failed. From this call on, restartRetry keeps the state.
+func (r *reporter) retryAfterFailure() (*retryState, error) {
+	r.m.Lock()
+	defer r.m.Unlock()
+	r.retry.counting = true
+	return r.retry, r.retry.restartErr
+}
+
+// restartRetry builds the retry policy again when the node gets its parallel slot,
+// so that the wait for the slot does not count against maxElapsedTime:
+// Build starts that clock, and the deadline it sets cannot be moved afterwards.
+// A state that has counted a failed attempt is kept, because a new one would also forget
+// the retries used so far. So a node whose first attempt fails before it calls Parallel
+// keeps the clock that it started with.
+func (r *reporter) restartRetry() {
+	r.m.Lock()
+	counting := r.retry.counting
+	r.m.Unlock()
+	if counting {
+		return
+	}
+	// Not under the lock: Build is code of the policy.
+	state, err := newRetryState(r.retryPolicy)
+
+	var unused *retryState
+	r.m.Lock()
+	current := r.retry
+	switch {
+	case current.counting:
+		// An attempt failed while Build ran, so Parallel was not called from
+		// the goroutine of that attempt.
+		unused = state
+	case err != nil:
+		current.restartErr = err
+	default:
+		r.retry = state
+		unused = current
+	}
+	r.m.Unlock()
+	if unused != nil {
+		unused.cancel()
+	}
+}
+
+// sleepContext waits for d. It returns false if ctx is done by then.
+func sleepContext(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		// When both are ready, select takes either.
+		return ctx.Err() == nil
 	}
 }
 
