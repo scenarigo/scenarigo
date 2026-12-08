@@ -347,8 +347,8 @@ func (r *reporter) SkipNow() {
 func (r *reporter) Parallel() {
 	r.m.Lock()
 	if r.isParallel {
+		r.m.Unlock()
 		if r.retryPolicy != nil {
-			r.m.Unlock()
 			return
 		}
 		panic("reporter: Reporter.Parallel called multiple times")
@@ -652,6 +652,13 @@ func (r *reporter) start() func() {
 			}
 		}
 
+		// A node holds a count of the parallel limit whenever its own code runs: its function,
+		// its teardowns and its cleanups. The node that acquired the count in Parallel ends
+		// without it. Every other node (a sequential node, or a retry attempt, which hands
+		// Parallel to its parent) runs inside a count that it did not acquire and must end
+		// holding that count.
+		ownsCount := r.isParallel && !r.retryable
+		holdsCount := true
 		if len(subtests) > 0 {
 			// Run parallel subtests.
 			// Decrease the running count for this test.
@@ -662,15 +669,13 @@ func (r *reporter) start() func() {
 			for _, done := range subtests {
 				<-done
 			}
-			if !r.isParallel {
-				// Reacquire the count for sequential tests. See comment in Run.
+			holdsCount = false
+			// A node that owns its count and has nothing left to run does not take one back:
+			// it would wait behind every queued test only to give it back at once.
+			if !ownsCount || len(r.teardowns) > 0 || len(r.cleanups) > 0 {
 				r.context.waitParallel()
+				holdsCount = true
 			}
-		} else if r.isParallel && !r.retryable {
-			// Only release the count for this test if it was run as a parallel test.
-			// Not for a retry attempt: it hands Parallel to its parent (see Parallel),
-			// so the parent holds the count and releases it.
-			r.context.release()
 		}
 
 		// Run teardown functions in reverse order (LIFO) as subtests.
@@ -705,6 +710,9 @@ func (r *reporter) start() func() {
 			r.inCleanup = false
 		}
 
+		if ownsCount && holdsCount {
+			r.context.release()
+		}
 		r.endSpan()
 		r.done <- true
 	}
