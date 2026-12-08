@@ -1,0 +1,304 @@
+package reporter
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"math/rand/v2"
+	"runtime"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// parallelAt is where the function of a node calls Parallel. It calls Parallel once at most:
+// TestParallel_CalledTwice covers a second call.
+type parallelAt int
+
+const (
+	parallelNever parallelAt = iota
+	parallelFirst
+	parallelAfterSection
+)
+
+type endKind int
+
+const (
+	endReturn endKind = iota
+	endFail
+	endFailNow
+	endSkipNow
+	endPanic
+)
+
+func (e endKind) String() string {
+	return [...]string{"return", "Fail", "FailNow", "SkipNow", "panic"}[e]
+}
+
+type treeNode struct {
+	name     string
+	parallel parallelAt
+	retry    bool
+	// failAttempts is the number of first attempts that call FailNow instead of ending with end.
+	failAttempts int
+	end          endKind
+	children     []*treeNode
+	teardowns    []*treeNode
+	cleanups     []endKind
+}
+
+func (n *treeNode) String() string {
+	var b strings.Builder
+	n.write(&b)
+	return b.String()
+}
+
+func (n *treeNode) write(b *strings.Builder) {
+	b.WriteString(n.name)
+	var attrs []string
+	switch n.parallel {
+	case parallelFirst:
+		attrs = append(attrs, "Parallel")
+	case parallelAfterSection:
+		attrs = append(attrs, "section+Parallel")
+	}
+	if n.retry {
+		attrs = append(attrs, fmt.Sprintf("retry fail=%d", n.failAttempts))
+	}
+	if n.end != endReturn {
+		attrs = append(attrs, "end="+n.end.String())
+	}
+	if len(attrs) > 0 {
+		fmt.Fprintf(b, "[%s]", strings.Join(attrs, " "))
+	}
+	writeList := func(open, closing string, nodes []*treeNode) {
+		if len(nodes) == 0 {
+			return
+		}
+		b.WriteString(open)
+		for i, c := range nodes {
+			if i > 0 {
+				b.WriteString(" ")
+			}
+			c.write(b)
+		}
+		b.WriteString(closing)
+	}
+	writeList("(", ")", n.children)
+	writeList(" td{", "}", n.teardowns)
+	if len(n.cleanups) > 0 {
+		ends := make([]string, len(n.cleanups))
+		for i, e := range n.cleanups {
+			ends[i] = e.String()
+		}
+		fmt.Fprintf(b, " cu{%s}", strings.Join(ends, " "))
+	}
+}
+
+const (
+	treeMaxDepth   = 3
+	treeMaxRetries = 2
+)
+
+type treeGenerator struct {
+	rng   *rand.Rand
+	nodes int
+}
+
+// node generates a node at depth. A node that the test does not start with Run or RunWithRetry
+// (the root and a teardown) never calls Parallel: the reporter does not support it there.
+func (g *treeGenerator) node(depth int, runAsChild bool) *treeNode {
+	g.nodes++
+	n := &treeNode{name: fmt.Sprintf("t%d", g.nodes)}
+	if runAsChild {
+		n.name = fmt.Sprintf("n%d", g.nodes)
+		n.parallel = parallelAt(g.rng.IntN(3))
+		if g.rng.IntN(4) == 0 {
+			n.retry = true
+			n.failAttempts = g.rng.IntN(treeMaxRetries + 2)
+		}
+	}
+	if g.rng.IntN(2) == 0 {
+		n.end = endKind(1 + g.rng.IntN(4))
+	}
+	if depth < treeMaxDepth {
+		for range g.rng.IntN(4) {
+			n.children = append(n.children, g.node(depth+1, true))
+		}
+		for range g.rng.IntN(3) {
+			n.teardowns = append(n.teardowns, g.node(depth+1, false))
+		}
+	}
+	// A cleanup neither calls Parallel nor ends its goroutine (FailNow, SkipNow): the reporter
+	// supports neither.
+	for range g.rng.IntN(3) {
+		n.cleanups = append(n.cleanups, []endKind{endReturn, endFail, endPanic}[g.rng.IntN(3)])
+	}
+	return n
+}
+
+// invariantProbe checks the parallel limit in every section of a run.
+// Lock order: mu, then the context's mutex.
+type invariantProbe struct {
+	ctx *testContext
+
+	mu         sync.Mutex
+	inSection  int
+	violations []string
+	registered []registered
+}
+
+// registered is a teardown or a cleanup that a node registered.
+type registered struct {
+	label string
+	runs  int
+}
+
+// section checks that every section in progress holds a count of the limit. A count is
+// acquired before a section starts and given back after it ends, so the check has no false
+// positive. A section contains no child run, so a parent blocked in Run is never in one.
+func (p *invariantProbe) section(label string) {
+	p.mu.Lock()
+	p.inSection++
+	p.ctx.m.Lock()
+	running, limit := p.ctx.running, p.ctx.maxParallel
+	p.ctx.m.Unlock()
+	if p.inSection > running || running > limit {
+		p.violations = append(p.violations, fmt.Sprintf(
+			"%s: expect sections in progress <= running count <= limit but got %d, %d, %d",
+			label, p.inSection, running, limit))
+	}
+	p.mu.Unlock()
+
+	runtime.Gosched()
+
+	p.mu.Lock()
+	p.inSection--
+	p.mu.Unlock()
+}
+
+// expectRun registers a teardown or a cleanup and returns the function that records its run.
+func (p *invariantProbe) expectRun(label string) func() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	id := len(p.registered)
+	p.registered = append(p.registered, registered{label: label})
+	return func() {
+		p.mu.Lock()
+		p.registered[id].runs++
+		p.mu.Unlock()
+	}
+}
+
+func (p *invariantProbe) run(r Reporter, n *treeNode) {
+	if !n.retry {
+		r.Run(n.name, func(r Reporter) { p.body(r, n, 1) })
+		return
+	}
+	// Attempts run one after another.
+	var attempt int
+	RunWithRetry(context.Background(), r, n.name, func(r Reporter) {
+		attempt++
+		p.body(r, n, attempt)
+	}, &constantRetryPolicy{interval: time.Microsecond, maxRetries: treeMaxRetries})
+}
+
+func (p *invariantProbe) body(r Reporter, n *treeNode, attempt int) {
+	if n.parallel == parallelFirst {
+		r.Parallel()
+	}
+	p.section(n.name + " before children")
+	if n.parallel == parallelAfterSection {
+		r.Parallel()
+	}
+	for _, td := range n.teardowns {
+		ran := p.expectRun("teardown " + td.name)
+		r.Teardown(td.name, func(r Reporter) {
+			ran()
+			p.body(r, td, 1)
+		})
+	}
+	for i, end := range n.cleanups {
+		ran := p.expectRun(fmt.Sprintf("cleanup %d of %s", i, n.name))
+		r.Cleanup(func() {
+			ran()
+			p.section(n.name + " cleanup")
+			switch end {
+			case endFail:
+				r.Fail()
+			case endPanic:
+				panic("cleanup panics")
+			}
+		})
+	}
+	for _, c := range n.children {
+		p.run(r, c)
+	}
+	p.section(n.name + " after children")
+	if attempt <= n.failAttempts {
+		r.FailNow()
+	}
+	switch n.end {
+	case endFail:
+		r.Fail()
+	case endFailNow:
+		r.FailNow()
+	case endSkipNow:
+		r.SkipNow()
+	case endPanic:
+		panic("node panics")
+	}
+}
+
+func TestParallel_RandomTrees(t *testing.T) {
+	const seeds = 400
+	for _, limit := range []int{1, 2, 3} {
+		t.Run(fmt.Sprintf("limit=%d", limit), func(t *testing.T) {
+			for seed := range uint64(seeds) {
+				// A seed that -run or -skip filters out does not start.
+				var started, ended bool
+				t.Run(fmt.Sprintf("seed=%d", seed), func(t *testing.T) {
+					started = true
+					g := &treeGenerator{rng: rand.New(rand.NewPCG(uint64(limit), seed))} //nolint:gosec // reproducible test input
+					root := g.node(0, false)
+					root.name = "root"
+					defer func() {
+						if t.Failed() {
+							t.Logf("limit=%d seed=%d tree: %s", limit, seed, root)
+						}
+					}()
+					ctx := newTestContext(WithMaxParallel(limit), WithWriter(io.Discard))
+					p := &invariantProbe{ctx: ctx}
+					runWithin(t, func(r Reporter) { p.body(r, root, 1) }, ctx)
+					ended = true
+
+					p.mu.Lock()
+					defer p.mu.Unlock()
+					for i, v := range p.violations {
+						if i == 3 {
+							t.Errorf("and %d more violations", len(p.violations)-i)
+							break
+						}
+						t.Error(v)
+					}
+					for _, reg := range p.registered {
+						if reg.runs != 1 {
+							t.Errorf("expect the %s to run once but got %d runs", reg.label, reg.runs)
+						}
+					}
+					if got, expect := runningCount(ctx), 1; got != expect {
+						t.Errorf("expect the running count to return to %d but got %d", expect, got)
+					}
+					if got, expect := ctx.waitings(), int64(0); got != expect {
+						t.Errorf("expect %d waiting tests but got %d", expect, got)
+					}
+				})
+				if started && !ended {
+					// The goroutines of a blocked run never end; stop before they pile up.
+					t.Fatalf("stopped at seed=%d because its run did not end", seed)
+				}
+			}
+		})
+	}
+}
