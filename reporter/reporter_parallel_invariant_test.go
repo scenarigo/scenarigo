@@ -149,7 +149,7 @@ type invariantProbe struct {
 	registered []registered
 }
 
-// registered is a teardown or a cleanup that a node registered.
+// registered is test code that the reporter has to run exactly once.
 type registered struct {
 	label string
 	runs  int
@@ -178,7 +178,8 @@ func (p *invariantProbe) section(label string) {
 	p.mu.Unlock()
 }
 
-// expectRun registers a teardown or a cleanup and returns the function that records its run.
+// expectRun registers code that the reporter has to run once and returns the function that
+// records its run.
 func (p *invariantProbe) expectRun(label string) func() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -193,18 +194,36 @@ func (p *invariantProbe) expectRun(label string) func() {
 
 func (p *invariantProbe) run(r Reporter, n *treeNode) {
 	if !n.retry {
-		r.Run(n.name, func(r Reporter) { p.body(r, n, 1) })
+		called := p.expectRun("function of " + n.name)
+		r.Run(n.name, func(r Reporter) {
+			called()
+			p.body(r, n, 1)
+		})
 		return
+	}
+	// A failing attempt has to be followed by another one while the policy allows a retry.
+	// The test does not predict whether an attempt after the first failAttempts fails, so it
+	// does not check the attempts after that one: neither a retry that is missing there nor
+	// an attempt that should not have started is noticed.
+	called := make([]func(), min(n.failAttempts, treeMaxRetries)+1)
+	for i := range called {
+		called[i] = p.expectRun(fmt.Sprintf("function of %s (attempt %d)", n.name, i+1))
 	}
 	// Attempts run one after another.
 	var attempt int
 	RunWithRetry(context.Background(), r, n.name, func(r Reporter) {
 		attempt++
+		if attempt <= len(called) {
+			called[attempt-1]()
+		}
 		p.body(r, n, attempt)
 	}, &constantRetryPolicy{interval: time.Microsecond, maxRetries: treeMaxRetries})
 }
 
 func (p *invariantProbe) body(r Reporter, n *treeNode, attempt int) {
+	// A function that the reporter starts has to get to its last section, also when it
+	// waits in Parallel on the way.
+	last := p.expectRun("last section of " + n.name)
 	if n.parallel == parallelFirst {
 		r.Parallel()
 	}
@@ -236,6 +255,7 @@ func (p *invariantProbe) body(r Reporter, n *treeNode, attempt int) {
 		p.run(r, c)
 	}
 	p.section(n.name + " after children")
+	last()
 	if attempt <= n.failAttempts {
 		r.FailNow()
 	}
@@ -270,7 +290,13 @@ func TestParallel_RandomTrees(t *testing.T) {
 					}()
 					ctx := newTestContext(WithMaxParallel(limit), WithWriter(io.Discard))
 					p := &invariantProbe{ctx: ctx}
-					runWithin(t, func(r Reporter) { p.body(r, root, 1) }, ctx)
+					// Every other expectation is registered by code that the reporter runs,
+					// so without this one a reporter that runs nothing passes.
+					called := p.expectRun("function of root")
+					runWithin(t, func(r Reporter) {
+						called()
+						p.body(r, root, 1)
+					}, ctx)
 					ended = true
 
 					p.mu.Lock()
