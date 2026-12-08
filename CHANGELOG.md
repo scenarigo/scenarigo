@@ -1,5 +1,14 @@
 # CHANGELOG
 
+## [v0.29.1](https://github.com/scenarigo/scenarigo/compare/v0.29.0...v0.29.1) - 2026-12-08
+
+### Bug Fixes
+- fix: make --parallel limit the number of scenarios that run at once by @youxkei in https://github.com/scenarigo/scenarigo/pull/897
+- fix(reporter): do not count the wait for a parallel slot against maxElapsedTime by @zoncoen in https://github.com/scenarigo/scenarigo/pull/898
+- fix(reporter): run teardowns and cleanups inside the parallel slot by @zoncoen in https://github.com/scenarigo/scenarigo/pull/899
+### Dependency Upgrades
+- chore(deps): bump golang.org/x/tools to read Go tip's export data v6 by @zoncoen in https://github.com/scenarigo/scenarigo/pull/891
+
 ## [v0.29.0](https://github.com/scenarigo/scenarigo/compare/v0.28.1...v0.29.0) - 2026-11-04
 
 ### New Features
