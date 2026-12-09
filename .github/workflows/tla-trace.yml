@@ -1,0 +1,30 @@
+name: tla-trace
+on:
+  pull_request:
+    paths:
+      - reporter/**
+      - .github/workflows/tla-trace.yml
+jobs:
+  trace:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    - name: Install Go
+      uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      with:
+        go-version: stable
+        check-latest: true
+        cache: false
+    - name: Download the TLA+ tools
+      # v1.8.0 is a rolling release whose files are replaced, so its checksum does not hold.
+      run: |
+        curl -fsSL -o "$RUNNER_TEMP/tla2tools.jar" https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar
+        echo "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88  $RUNNER_TEMP/tla2tools.jar" | sha256sum --check
+    - name: Record the runs of the reporter
+      run: |
+        mkdir "$RUNNER_TEMP/traces"
+        SCENARIGO_TLA_TRACE_DIR="$RUNNER_TEMP/traces" go test ./reporter/ -run '^TestParallel_ModelTrees$' -count=1
+    - name: Check the runs against the model
+      run: reporter/tla/trace.sh "$RUNNER_TEMP/tla2tools.jar" "$RUNNER_TEMP/traces"

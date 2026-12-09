@@ -8,6 +8,7 @@ The Go tests of the package check the same rules on the reporter itself, on the 
 
 The model is a hand-written copy of `reporter.go` and `context.go` as of commit 7f551a27.
 Nothing derives it from the code, so a change to the protocol there needs the same change here.
+`trace.sh` checks that the two still agree: it compares recorded runs of the reporter with the model.
 
 ## What TLC checks
 
@@ -78,6 +79,38 @@ A check that never fails would check nothing.
 
 TLC v1.7.4 opens a local port when it starts, so it fails where that is not allowed, for example in a sandbox.
 
+## Check runs of the reporter against the model
+
+TLC checks the model, and the Go tests check the reporter.
+`trace.sh` checks that the two follow the same protocol: every run that `TestParallel_ModelTrees` takes has to be a behaviour of the model.
+
+```console
+mkdir traces
+SCENARIGO_TLA_TRACE_DIR="$PWD/traces" go test ./reporter/ -run '^TestParallel_ModelTrees$' -count=1
+reporter/tla/trace.sh tla2tools.jar traces
+```
+
+The test records two kinds of events: every change of the counters `running` and `numWaiting`, and the start of every section of test code.
+Both happen with the mutex of the test context held, so the test records them in the order in which they happen.
+With `SCENARIGO_TLA_TRACE_DIR` set, it writes the events of its runs to that directory, as one TLA+ module for each tree and limit.
+Name an empty directory by its absolute path: `go test` runs the test in the directory of the package, and `trace.sh` checks every module that it finds.
+
+`trace.sh` runs TLC on each module with `SlotsTrace.tla`.
+There, a step of the model that has an event can happen only when it matches the next event of the run, and the other steps can happen at any time.
+A run that TLC cannot follow to its end is a difference between the reporter and the model, and one of the two has to change.
+
+Each module also holds one run that the model has to reject: the first run without its last event.
+`trace.sh` fails if TLC accepts it.
+
+CI runs these commands on a pull request that changes the `reporter` directory.
+
+The check has these limits:
+
+- It covers the schedules that the runs of the test took, one for each case, not every schedule of the reporter.
+- A change of a counter has no node in the events, so TLC accepts a run when some assignment of the changes to the nodes fits the model.
+- It covers what the model covers: see "What the model leaves out".
+- For the runs that are not behaviours of the model, `trace.sh` prints their number and the names of the first five of each module. It does not say at which event the model stops.
+
 ## Change the model
 
 Edit the algorithm in the comment of `Slots.tla`, then translate it again in this directory:
@@ -88,3 +121,5 @@ java -cp <path to tla2tools.jar> pcal.trans -nocfg Slots.tla
 
 Use v1.7.4 for the translation. Another version can order the declarations differently, and CI compares the file with what v1.7.4 writes.
 The translator keeps the previous file as `Slots.old`. Do not commit it.
+
+`SlotsTrace.tla` names the labels `WP`, `RL`, `Body`, `Kid`, and `Post`, and the procedures and the process of the algorithm. A change to one of them needs the same change there.

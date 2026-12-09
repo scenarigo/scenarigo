@@ -95,6 +95,33 @@ type testContext struct {
 	// default provider was created here and must be shut down with the run.
 	tracerProvider     trace.TracerProvider
 	ownsTracerProvider bool
+
+	// onSlotEvent, if set, is called by waitParallel and release for every change that they
+	// make to running or numWaiting. They call it with m held: the calls come in the order of
+	// the changes, and the function must not lock m.
+	// Only tests set it: they check that order against the TLA+ model in tla/.
+	onSlotEvent func(slotEvent)
+}
+
+// slotEvent is a change of the parallel-slot counters of a testContext.
+// The values are the names of the events in tla/SlotsTrace.tla.
+type slotEvent string
+
+const (
+	// waitParallel took a count.
+	slotAcquired slotEvent = "acquire"
+	// waitParallel found the limit reached and waits for a count.
+	slotQueued slotEvent = "queue"
+	// release gave a count back.
+	slotReleased slotEvent = "release"
+	// release gave its count to a waiting test.
+	slotHandedOver slotEvent = "handover"
+)
+
+func (c *testContext) slotChanged(e slotEvent) {
+	if c.onSlotEvent != nil {
+		c.onSlotEvent(e)
+	}
 }
 
 func newTestContext(opts ...Option) *testContext {
@@ -116,10 +143,12 @@ func (c *testContext) waitParallel() {
 	c.m.Lock()
 	if c.running < c.maxParallel {
 		c.running++
+		c.slotChanged(slotAcquired)
 		c.m.Unlock()
 		return
 	}
 	atomic.AddInt64(&c.numWaiting, 1)
+	c.slotChanged(slotQueued)
 	c.m.Unlock()
 	<-c.startParallel
 }
@@ -132,10 +161,12 @@ func (c *testContext) release() {
 	c.m.Lock()
 	if c.waitings() == 0 {
 		c.running--
+		c.slotChanged(slotReleased)
 		c.m.Unlock()
 		return
 	}
 	atomic.AddInt64(&c.numWaiting, -1)
+	c.slotChanged(slotHandedOver)
 	c.m.Unlock()
 	c.startParallel <- true // Pick a waiting test to be run.
 }
