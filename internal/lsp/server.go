@@ -41,17 +41,23 @@ type Server struct {
 	pluginSymbolsMu    sync.Mutex
 	pluginSymbolsCache map[string]*pluginSymbols // source dir → exported symbols
 	includeIndexMu     sync.Mutex
-	includeIndex       *includeIndex // see include.go
+	includeIndex       *includeIndex  // see include.go
+	beforeExit         func()         // see WithBeforeExit
+	exitProcess        func(code int) // os.Exit when nil; set by tests
 }
 
 // NewServer creates a new LSP server that communicates over stdio.
-func NewServer() *Server {
-	return &Server{
+func NewServer(opts ...Option) *Server {
+	s := &Server{
 		reader: os.Stdin,
 		writer: os.Stdout,
 		logger: log.New(os.Stderr, "[scenarigo-lsp] ", log.LstdFlags),
 		docs:   newDocumentStore(),
 	}
+	for _, opt := range opts {
+		opt(s)
+	}
+	return s
 }
 
 func (s *Server) handleMessage(req *Request) {
@@ -66,9 +72,10 @@ func (s *Server) handleMessage(req *Request) {
 	case "exit":
 		// The exit code is 0 only when shutdown was requested first.
 		if s.shutdownRequested {
-			os.Exit(0)
+			s.exit(0)
+			return
 		}
-		os.Exit(1)
+		s.exit(1)
 	case "textDocument/didOpen":
 		s.handleDidOpen(req)
 	case "textDocument/didChange":

@@ -1,6 +1,6 @@
 schemaVersion: config/v1
 scenarios:
-  - scenarios
+  - .
 pluginDirectory: ./gen
 plugins:
   myplugin.so:

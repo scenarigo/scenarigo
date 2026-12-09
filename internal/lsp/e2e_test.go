@@ -4,9 +4,11 @@ package lsp
 
 import (
 	"bufio"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -177,6 +179,61 @@ func TestE2E_ShutdownExit(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("server did not exit within 5 seconds after exit notification")
+	}
+}
+
+// TestE2E_ProfilesOnExit verifies that the profiles are written when the
+// server ends the process on an exit notification.
+func TestE2E_ProfilesOnExit(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	dir := t.TempDir()
+	cpu, mem := filepath.Join(dir, "cpu.pprof"), filepath.Join(dir, "mem.pprof")
+	cmd := exec.CommandContext(ctx, e2eBinary, "lsp", "--cpuprofile", cpu, "--memprofile", mem)
+	cmd.Stderr = os.Stderr
+
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatalf("stdin pipe: %v", err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatalf("stdout pipe: %v", err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start server: %v", err)
+	}
+
+	client := &testClient{t: t, inW: stdin, outR: bufio.NewReader(stdout)}
+	root, file := newWorkspace(t)
+	client.initialize(1, root)
+	client.openDocumentAndGetDiagnostics(file("test.yaml"), "schemaVersion: scenario/v1\ntitle: test\n")
+	client.shutdown(2)
+	client.sendNotification("exit", struct{}{})
+
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("server exited with error: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("server did not exit within 5 seconds after exit notification")
+	}
+	for _, path := range []string{cpu, mem} {
+		f, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		zr, err := gzip.NewReader(f) // pprof writes gzipped protocol buffers
+		if err != nil {
+			t.Errorf("%s: %v", path, err)
+		} else if data, err := io.ReadAll(zr); err != nil || len(data) == 0 {
+			t.Errorf("%s: %d bytes, %v", path, len(data), err)
+		}
+		f.Close()
 	}
 }
 
