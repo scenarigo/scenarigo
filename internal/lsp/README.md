@@ -50,6 +50,47 @@ lspconfig.scenarigo.setup({
 
 If you only want the LSP active for scenarigo-related YAML files, use `root_dir` to scope it — the server will only start when `scenarigo.yaml` or `.git` is found in a parent directory.
 
+#### Run lens
+
+The server shows a "Run" lens on scenario files. It names the client command `scenarigo.runScenario` with the file's URI, which Neovim does not know. To run the scenario in a terminal (Neovim 0.10 or later):
+
+```lua
+vim.lsp.commands["scenarigo.runScenario"] = function(command)
+  local uri = command.arguments[1]
+  local file = vim.uri_to_fname(uri)
+  local bufnr = vim.uri_to_bufnr(uri)
+  if vim.api.nvim_buf_is_loaded(bufnr) then
+    vim.api.nvim_buf_call(bufnr, function() vim.cmd("silent update") end)
+  end
+  -- scenarigo run reads scenarigo.yaml from the current directory.
+  local cwd = vim.fs.root(file, "scenarigo.yaml") or vim.fs.dirname(file)
+  vim.cmd("botright new")
+  -- A list of arguments, not a command line: no shell, and no expansion of % or #.
+  if vim.fn.has("nvim-0.11") == 1 then
+    vim.fn.jobstart({ "scenarigo", "run", file }, { term = true, cwd = cwd })
+  else
+    vim.fn.termopen({ "scenarigo", "run", file }, { cwd = cwd })
+  end
+end
+-- Lenses come from the server: ask for them once it is attached, and again
+-- after changes. Only for this server: a refresh started for another one
+-- (yaml-language-server also has lenses) would make Neovim skip this one.
+vim.api.nvim_create_autocmd("LspAttach", {
+  callback = function(args)
+    local client = vim.lsp.get_client_by_id(args.data.client_id)
+    if client and client.name == "scenarigo" then
+      vim.lsp.codelens.refresh({ bufnr = args.buf })
+    end
+  end,
+})
+vim.api.nvim_create_autocmd({ "BufEnter", "InsertLeave" }, {
+  pattern = { "*.yaml", "*.yml" },
+  callback = function() vim.lsp.codelens.refresh({ bufnr = 0 }) end,
+})
+```
+
+Run `:lua vim.lsp.codelens.run()` on the lens line. The file is saved first, and `scenarigo run` runs from the nearest directory with a `scenarigo.yaml` above the file, whose configuration it reads, or else from the file's directory. The nvim e2e test runs this code, from the attach to `vim.lsp.codelens.run()`.
+
 ### Vim (vim-lsp)
 
 Using [vim-lsp](https://github.com/prabirshrestha/vim-lsp), add the following to your `.vimrc`:
@@ -103,6 +144,7 @@ vim.api.nvim_create_autocmd("FileType", {
 | `textDocument/references` | Supported | Find references to vars, secrets and steps, including names inside calls and operators (`size(vars.x)`, `vars.x ?? 0`) |
 | `textDocument/rename` | Supported | Rename a variable, secret or step id in one YAML document of a scenario: its declarations (top level, steps, `bind`) and the references `textDocument/references` finds. A rename that the server cannot complete is refused with the reason: the name is declared through an alias or merge key (a step id too) or under an anchor that an alias reuses, used as an index (`vars["x"]`), or in a template the text scan cannot locate; an alias links its YAML document with another document of the file; the file has `#@` annotations, through which ytt can fill in names, step ids and includes, or `scenarigo.yaml` enables ytt (`input.yaml.ytt.enabled`, with its keys read as scenarigo decodes them) or mentions ytt where the server cannot read whether it enables it (such as a text that does not parse, holds more than one document or has an alias), which refuses renames in every file of its workspace folder, inner folders included, because its `defaultFiles` and the overlays of a `ytt/v1` document can change a scenario without annotations; it belongs to a configuration file or is also defined in `scenarigo.yaml`; the scenario includes another one (vars and secrets) or another scenario of the workspace includes it; there is no workspace root, the file is outside it, or the workspace could not be read whole for its includes, such as a file that does not parse, open or on disk, outside the directories the search leaves out (a scenario it missed may include this one). The new name must be a template name (a letter first, then letters, digits, `-`, `_`) other than `nil`, `defined` and any spelling of `true`, `false` and `null`, and neither defined nor already used in the scenario or `scenarigo.yaml` |
 | `textDocument/prepareRename` | Supported | Selects the name under the cursor, or reports why it cannot be renamed |
+| `textDocument/codeLens` | Supported | A "Run" lens on the top-level `schemaVersion` line of a scenario file (`scenario/v1`, or `ytt/v1`, which `scenarigo run` accepts when `scenarigo.yaml` enables ytt; not `scenarigo.yaml`, nor another tool's YAML with a `schemaVersion`), also when the file does not parse. A file that `scenarigo run` skips, reporting success, gets none: a name other than `.yaml` or `.yml`, or a path that `input.excludes` of the `scenarigo.yaml` it runs with matches: the nearest one from the file up to its workspace folder, as saved on disk, with its patterns decoded by the decoder and types of scenarigo's loader. A `scenarigo.yaml` that the decoder rejects (a value it cannot convert, anywhere in the file), that holds more than one document or an alias anywhere, that does not parse, or that is larger than 4 KiB, leaves the lens: the server does not expand aliases. One that scenarigo rejects for something the decoder accepts (an unknown key, a missing scenario, another `schemaVersion`) is still read, and its run fails visibly. The lens has the client command `scenarigo.runScenario` and the file's URI. The server never runs anything: the VS Code extension runs `scenarigo run <file>` as a task when the lens is clicked; other clients map the command themselves (Neovim: see above) |
 | `textDocument/signatureHelp` | Supported | Template function signatures (e.g., `assert.contains <- expected`) |
 | `workspace/symbol` | Not yet | Workspace-wide symbol search |
 | `workspace/didChangeWatchedFiles` | Supported | A change on disk drops what the server derived from the file: the symbols of a plugin source directory, the include index entry of a scenario, and for a directory event everything under the directory; what the server cannot look at, such as a path under a directory without search permission, keeps what it had under it, and a YAML file there makes renames refused; a proto file change drops the compiled proto files, which are also checked against the files they were compiled from before each use, so that changes nothing reports (an import outside the workspace folders, a moved directory) are seen too. Every change, `scenarigo.yaml` and proto files included, publishes the diagnostics of the open documents again. The watchers (`**/*.{yaml,yml}`, `**/*.go`, `**/*.proto`, and `**/*` for creations and deletions, which catches directories) are registered with `client/registerCapability` when the client supports dynamic registration, and the registration is replaced when folders change; plugin sources outside the workspace folders are not watched |
@@ -191,6 +233,7 @@ internal/lsp/
   ytt.go                # ytt annotation handling
   option.go             # Server options and the exit of the process
   rename.go             # textDocument/rename and prepareRename
+  codelens.go           # textDocument/codeLens (the Run lens)
   workspace.go          # Workspace folders and watched files
   grpcproto.go          # gRPC services, methods and messages from proto files
   navigation.go         # Name chains, step definitions and document spans for navigation
@@ -222,7 +265,7 @@ Pure function calls without starting the server. Fuzz tests (`FuzzGetTemplateCon
 
 Single-operation tests declared in YAML under `testdata/{operation}/`. Each fixture specifies a document (with `$0` cursor marker), an operation, and expected results. **New tests should be added here whenever possible** — no Go code changes needed.
 
-Supported operations: `completion`, `diagnostics`, `hover`, `definition`, `documentSymbol`, `signatureHelp`, `references`, `rename`, `prepareRename`.
+Supported operations: `completion`, `diagnostics`, `hover`, `definition`, `documentSymbol`, `signatureHelp`, `references`, `rename`, `prepareRename`, `codeLens`.
 
 #### Session Tests (multi-step Go tests)
 
@@ -233,7 +276,7 @@ Supported operations: `completion`, `diagnostics`, `hover`, `definition`, `docum
 Gated behind the `e2e_lsp` build tag. These tests build the real `scenarigo` binary via `make build` and test:
 
 - **Binary stdio tests** — launch `scenarigo lsp` as a subprocess, communicate via stdin/stdout pipes. Tests full lifecycle, shutdown/exit behavior, stdin close handling, and config file reads from disk.
-- **Neovim integration** (`TestE2E_Neovim`) — launches headless Neovim (`nvim --headless --clean`) with a Lua test script that uses `vim.lsp.start` to connect to the server. Tests client attach, completion, hover, diagnostics, and diagnostics-after-edit through Neovim's real LSP client. Skipped if `nvim` is not available.
+- **Neovim integration** (`TestE2E_Neovim`) — launches headless Neovim (`nvim --headless --clean`) with a Lua test script that uses `vim.lsp.start` to connect to the server. Tests client attach, completion, hover, diagnostics, diagnostics-after-edit, and the Run lens command of this README through Neovim's real LSP client. Skipped if `nvim` is not available.
 
 ### File Layout
 
@@ -263,6 +306,7 @@ internal/lsp/
     references/           # References fixtures
     rename/               # Rename fixtures
     prepareRename/        # Prepare rename fixtures
+    codeLens/             # Code lens fixtures
     e2e_nvim/
       lsp_test.lua        # Neovim Lua test script
   yamlutil/
