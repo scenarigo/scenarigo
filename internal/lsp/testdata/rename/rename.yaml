@@ -1,0 +1,1280 @@
+---
+name: "rename a variable declared at the top, in a step and in bind"
+document: |
+  schemaVersion: scenario/v1
+  vars:
+    user: alice
+  steps:
+    - protocol: http
+      vars:
+        user: bob
+      request:
+        method: GET
+        url: 'http://example.com/{{vars.us$0er}}'
+      bind:
+        vars:
+          user: '{{response.body.name}}'
+    - protocol: http
+      request:
+        method: GET
+        url: '{{size(vars.user)}}/{{vars.user ?? "x"}}'
+operation: rename
+newName: account
+expect:
+  renameEdits: ["2:2-6", "6:6-10", "9:38-42", "12:8-12", "16:24-28", "16:39-43"]
+---
+name: "rename a variable from its declaration"
+document: |
+  schemaVersion: scenario/v1
+  vars:
+    $0user: alice
+  steps:
+    - protocol: http
+      request:
+        method: GET
+        url: '{{vars.user}}'
+operation: rename
+newName: account
+expect:
+  renameEdits: ["2:2-6", "7:19-23"]
+---
+name: "rename a secret"
+document: |
+  schemaVersion: scenario/v1
+  secrets:
+    token: x
+  steps:
+    - protocol: http
+      request:
+        method: GET
+        url: http://example.com
+        header:
+          Authorization: 'Bearer {{secrets.tok$0en}}'
+operation: rename
+newName: accessToken
+expect:
+  renameEdits: ["2:2-7", "9:41-46"]
+---
+name: "rename a step id"
+document: |
+  schemaVersion: scenario/v1
+  steps:
+    - id: lo$0gin
+      protocol: http
+      request:
+        method: POST
+        url: http://example.com
+    - if: '{{steps.login.result == "passed"}}'
+      protocol: http
+      request:
+        method: GET
+        url: http://example.com
+operation: rename
+newName: signin
+expect:
+  renameEdits: ["2:8-13", "7:17-22"]
+---
+name: "a variable that scenarigo.yaml also defines is not renamed"
+files:
+  scenarigo.yaml: |
+    schemaVersion: config/v1
+    vars:
+      user: alice
+document: |
+  schemaVersion: scenario/v1
+  steps:
+    - protocol: http
+      request:
+        method: GET
+        url: '{{vars.us$0er}}'
+operation: rename
+newName: account
+expect:
+  renameError: "scenarigo.yaml"
+---
+name: "a variable is not renamed when the scenario includes another one"
+files:
+  login.yaml: |
+    schemaVersion: scenario/v1
+    steps:
+      - protocol: http
+        request:
+          method: GET
+          url: '{{vars.user}}'
+document: |
+  schemaVersion: scenario/v1
+  vars:
+    us$0er: alice
+  steps:
+    - include: login.yaml
+operation: rename
+newName: account
+expect:
+  renameError: "includes another scenario"
+---
+name: "a step is not renamed when the scenario is included by another one"
+files:
+  parent.yaml: |
+    schemaVersion: scenario/v1
+    steps:
+      - include: test.yaml
+        bind:
+          vars:
+            result: '{{steps.login.result}}'
+document: |
+  schemaVersion: scenario/v1
+  steps:
+    - id: lo$0gin
+      protocol: http
+      request:
+        method: GET
+        url: http://example.com
+operation: rename
+newName: signin
+expect:
+  renameError: "parent.yaml"
+---
+name: "a reference the text scan cannot locate stops the rename"
+document: |
+  schemaVersion: scenario/v1
+  vars:
+    us$0er: alice
+  steps:
+    - protocol: http
+      request:
+        method: POST
+        url: http://example.com
+        body: |
+          {{size(
+            vars.user)}}
+operation: rename
+newName: account
+expect:
+  renameError: "line 11"
+---
+name: "an invalid new name is rejected"
+document: |
+  schemaVersion: scenario/v1
+  vars:
+    us$0er: alice
+operation: rename
+newName: "a.b"
+expect:
+  renameError: "not a valid name"
+---
+name: "a new name that is already declared is rejected"
+document: |
+  schemaVersion: scenario/v1
+  vars:
+    us$0er: alice
+    account: bob
+operation: rename
+newName: account
+expect:
+  renameError: "already"
+---
+name: "a step is not renamed when the bind of an include step names the same id"
+files:
+  login.yaml: |
+    schemaVersion: scenario/v1
+    steps:
+      - id: login
+        protocol: http
+        request:
+          method: GET
+          url: http://example.com
+document: |
+  schemaVersion: scenario/v1
+  steps:
+    - id: lo$0gin
+      protocol: http
+      request:
+        method: GET
+        url: http://example.com
+    - include: login.yaml
+      bind:
+        vars:
+          result: '{{steps.login.result}}'
+operation: rename
+newName: signin
+expect:
+  renameError: "include step"
+---
+name: "a name declared through a merge key is not renamed"
+document: |
+  schemaVersion: scenario/v1
+  anchors:
+    defaults: &d
+      user: alice
+  vars:
+    <<: *d
+  steps:
+    - protocol: http
+      request:
+        method: GET
+        url: '{{vars.us$0er}}'
+operation: rename
+newName: account
+expect:
+  renameError: "alias or merge key"
+---
+name: "a name used with an index is not renamed"
+document: |
+  schemaVersion: scenario/v1
+  vars:
+    user: alice
+  steps:
+    - protocol: http
+      request:
+        method: GET
+        url: '{{vars["user"]}}/{{vars.us$0er}}'
+operation: rename
+newName: account
+expect:
+  renameError: 'vars["user"]'
+---
+name: "names of a configuration file are not renamed"
+document: |
+  schemaVersion: config/v1
+  vars:
+    us$0er: alice
+operation: rename
+newName: account
+expect:
+  renameError: "configuration file"
+---
+name: "a flow-style include blocks the rename"
+files:
+  parent.yaml: |
+    schemaVersion: scenario/v1
+    steps:
+      - {include: test.yaml, bind: {vars: {r: '{{steps.login.result}}'}}}
+document: |
+  schemaVersion: scenario/v1
+  steps:
+    - id: lo$0gin
+      protocol: http
+      request:
+        method: GET
+        url: http://example.com
+operation: rename
+newName: signin
+expect:
+  renameError: "parent.yaml"
+---
+name: "names with other letters are kept apart"
+document: |
+  schemaVersion: scenario/v1
+  vars:
+    user: a
+    名前: b
+  steps:
+    - protocol: http
+      request:
+        method: GET
+        url: '{{vars.us$0er}}/{{vars.user名}}/{{vars.名前}}'
+operation: rename
+newName: アカウント
+expect:
+  renameEdits: ["2:2-6", "8:19-23"]
+---
+name: "a keyword is not a valid new name"
+document: |
+  schemaVersion: scenario/v1
+  vars:
+    us$0er: alice
+operation: rename
+newName: "true"
+expect:
+  renameError: "not a valid name"
+---
+name: "a new name must start with a letter"
+document: |
+  schemaVersion: scenario/v1
+  vars:
+    us$0er: alice
+operation: rename
+newName: "_user"
+expect:
+  renameError: "not a valid name"
+---
+name: "a new name that scenarigo.yaml defines is rejected"
+files:
+  scenarigo.yaml: |
+    schemaVersion: config/v1
+    vars:
+      host: localhost
+document: |
+  schemaVersion: scenario/v1
+  vars:
+    us$0er: alice
+operation: rename
+newName: host
+expect:
+  renameError: "scenarigo.yaml"
+---
+name: "rename a quoted step id with a comment from the id key"
+document: |
+  schemaVersion: scenario/v1
+  steps:
+    - $0id: "login" # the login step
+      protocol: http
+      request:
+        method: POST
+        url: http://example.com
+    - if: '{{steps.login.result == "passed"}}'
+      protocol: http
+      request:
+        method: GET
+        url: http://example.com
+operation: rename
+newName: signin
+expect:
+  renameEdits: ["2:9-14", "7:17-22"]
+---
+name: "rename in a double-quoted string with escapes"
+document: |
+  schemaVersion: scenario/v1
+  vars:
+    us$0er: alice
+  steps:
+    - protocol: http
+      request:
+        method: POST
+        url: http://example.com
+        body: "a\nb {{vars.user}}"
+operation: rename
+newName: account
+expect:
+  renameEdits: ["2:2-6", "8:25-29"]
+---
+name: "a rename stays in its YAML document"
+document: |
+  schemaVersion: scenario/v1
+  vars:
+    user: a
+    account: b
+  steps:
+    - protocol: http
+      request:
+        method: GET
+        url: '{{vars.user}}'
+  ---
+  schemaVersion: scenario/v1
+  vars:
+    us$0er: c
+  steps:
+    - protocol: http
+      request:
+        method: GET
+        url: '{{vars.user}}'
+operation: rename
+newName: account
+expect:
+  renameEdits: ["12:2-6", "17:19-23"]
+---
+name: "a name also declared through a merge key is not renamed"
+document: |
+  schemaVersion: scenario/v1
+  anchors:
+    d: &d
+      user: bob
+  vars:
+    us$0er: alice
+  steps:
+    - vars:
+        <<: *d
+      protocol: http
+      request:
+        method: GET
+        url: '{{vars.user}}'
+operation: rename
+newName: account
+expect:
+  renameError: "alias or merge key"
+---
+name: "a new name that a template already uses is rejected"
+document: |
+  schemaVersion: scenario/v1
+  vars:
+    us$0er: alice
+  steps:
+    - protocol: http
+      request:
+        method: GET
+        url: '{{vars.host ?? "http://localhost"}}/{{vars.user}}'
+operation: rename
+newName: host
+expect:
+  renameError: "already used"
+---
+name: "a YAML spelling of true or null is not a valid new name"
+document: |
+  schemaVersion: scenario/v1
+  vars:
+    us$0er: alice
+operation: rename
+newName: "NULL"
+expect:
+  renameError: "not a valid name"
+---
+name: "an empty document after the scenario does not hide it"
+document: |
+  schemaVersion: scenario/v1
+  vars:
+    us$0er: alice
+  steps:
+    - protocol: http
+      request:
+        method: GET
+        url: '{{vars.user}}'
+  ---
+operation: rename
+newName: account
+expect:
+  renameEdits: ["2:2-6", "7:19-23"]
+---
+name: "a YAML file without schemaVersion is not renamed"
+document: |
+  on: push
+  jobs:
+    build:
+      runs-on: ubuntu-latest
+      steps:
+        - run: echo "${{ vars.TO$0KEN }}"
+operation: rename
+newName: SECRET
+expect:
+  renameEdits: []
+---
+name: "rename a variable of a step whose vars key has a comment"
+document: |
+  schemaVersion: scenario/v1
+  vars:
+    user: a
+  steps:
+    - protocol: http
+      vars: # step vars
+        user: b
+      request:
+        method: GET
+        url: '{{vars.us$0er}}'
+operation: rename
+newName: account
+expect:
+  renameEdits: ["2:2-6", "6:6-10", "9:19-23"]
+---
+name: "rename a variable under a quoted vars key"
+document: |
+  schemaVersion: scenario/v1
+  "vars":
+    us$0er: a
+  steps:
+    - protocol: http
+      request:
+        method: GET
+        url: '{{vars.user}}'
+operation: rename
+newName: account
+expect:
+  renameEdits: ["2:2-6", "7:19-23"]
+---
+name: "rename a variable bound under a bind key with a comment"
+document: |
+  schemaVersion: scenario/v1
+  steps:
+    - protocol: http
+      request:
+        method: GET
+        url: http://example.com
+      bind: # keep
+        vars:
+          user: '{{response.body.name}}'
+    - protocol: http
+      request:
+        method: GET
+        url: '{{vars.us$0er}}'
+operation: rename
+newName: account
+expect:
+  renameEdits: ["8:8-12", "12:19-23"]
+---
+name: "rename a variable with a quoted key"
+document: |
+  schemaVersion: scenario/v1
+  vars:
+    "us$0er": a
+  steps:
+    - protocol: http
+      request:
+        method: GET
+        url: '{{vars.user}}'
+operation: rename
+newName: account
+expect:
+  renameEdits: ["2:3-7", "7:19-23"]
+---
+name: "a step id given by an alias is not renamed"
+document: |
+  schemaVersion: scenario/v1
+  anchors:
+    loginId: &loginId login
+  steps:
+    - id: *loginId
+      protocol: http
+      request:
+        method: GET
+        url: http://example.com
+    - protocol: http
+      request:
+        method: GET
+        url: '{{steps.lo$0gin.result}}'
+operation: rename
+newName: signin
+expect:
+  renameError: "alias or merge key"
+---
+name: "a reference reached through an alias to another YAML document is not renamed"
+document: |
+  schemaVersion: scenario/v1
+  steps:
+    - protocol: http
+      request:
+        method: GET
+        url: &u 'http://example.com/{{vars.user}}'
+  ---
+  schemaVersion: scenario/v1
+  vars:
+    us$0er: b
+  steps:
+    - protocol: http
+      request:
+        method: GET
+        url: *u
+operation: rename
+newName: account
+expect:
+  renameError: "another YAML document"
+---
+name: "a reference that another YAML document aliases is not renamed"
+document: |
+  schemaVersion: scenario/v1
+  vars:
+    us$0er: a
+  steps:
+    - protocol: http
+      request:
+        method: GET
+        url: &u 'http://example.com/{{vars.user}}'
+  ---
+  schemaVersion: scenario/v1
+  vars:
+    user: b
+  steps:
+    - protocol: http
+      request:
+        method: GET
+        url: *u
+operation: rename
+newName: account
+expect:
+  renameError: "another YAML document"
+---
+name: "a step id merged from another YAML document is not renamed"
+document: |
+  schemaVersion: scenario/v1
+  steps:
+    - &login
+      id: login
+      protocol: http
+      request:
+        method: GET
+        url: http://example.com
+    - protocol: http
+      request:
+        method: GET
+        url: '{{steps.login.result}}'
+  ---
+  schemaVersion: scenario/v1
+  steps:
+    - <<: *login
+    - protocol: http
+      request:
+        method: GET
+        url: '{{steps.lo$0gin.result}}'
+operation: rename
+newName: signin
+expect:
+  renameError: "another YAML document"
+---
+name: "a step id that another YAML document merges is not renamed"
+document: |
+  schemaVersion: scenario/v1
+  steps:
+    - &login
+      id: lo$0gin
+      protocol: http
+      request:
+        method: GET
+        url: http://example.com
+    - protocol: http
+      request:
+        method: GET
+        url: '{{steps.login.result}}'
+  ---
+  schemaVersion: scenario/v1
+  steps:
+    - <<: *login
+    - protocol: http
+      request:
+        method: GET
+        url: '{{steps.login.result}}'
+operation: rename
+newName: signin
+expect:
+  renameError: "another YAML document"
+---
+name: "a step id brought by a merge key is not renamed"
+document: |
+  schemaVersion: scenario/v1
+  anchors:
+    login: &login
+      id: login
+      protocol: http
+      request:
+        method: GET
+        url: http://example.com
+  steps:
+    - <<: *login
+    - protocol: http
+      request:
+        method: GET
+        url: '{{steps.lo$0gin.result}}'
+operation: rename
+newName: signin
+expect:
+  renameError: "alias or merge key"
+---
+name: "a variable under an anchor that an alias reuses is not renamed"
+document: |
+  schemaVersion: scenario/v1
+  vars: &v
+    us$0er: a
+  steps:
+    - protocol: http
+      request:
+        method: GET
+        url: '{{vars.user}}'
+        header: *v
+operation: rename
+newName: account
+expect:
+  renameError: "anchor that an alias reuses"
+---
+name: "a step id under an anchor that a merge key reuses is not renamed"
+document: |
+  schemaVersion: scenario/v1
+  steps:
+    - &login
+      id: lo$0gin
+      protocol: http
+      request:
+        method: GET
+        url: http://example.com
+    - <<: *login
+      if: '{{steps.login.result == "passed"}}'
+operation: rename
+newName: signin
+expect:
+  renameError: "anchor that an alias reuses"
+---
+name: "anchors that no alias of the declaration reuses do not stop the rename"
+document: |
+  schemaVersion: scenario/v1
+  anchors:
+    h: &h
+      X-A: b
+  vars: &v
+    us$0er: a
+  steps:
+    - protocol: http
+      request:
+        method: GET
+        url: '{{vars.user}}'
+        header: *h
+operation: rename
+newName: account
+expect:
+  renameEdits: ["5:2-6", "10:19-23"]
+---
+name: "an alias between two other YAML documents does not stop the rename"
+document: |
+  schemaVersion: scenario/v1
+  anchors:
+    h: &h
+      X-A: b
+  ---
+  schemaVersion: scenario/v1
+  vars:
+    us$0er: a
+  steps:
+    - protocol: http
+      request:
+        method: GET
+        url: '{{vars.user}}'
+  ---
+  schemaVersion: scenario/v1
+  steps:
+    - protocol: http
+      request:
+        method: GET
+        url: http://example.com
+        header: *h
+operation: rename
+newName: account
+expect:
+  renameEdits: ["7:2-6", "12:19-23"]
+---
+name: "step vars brought by a merge key are not renamed"
+document: |
+  schemaVersion: scenario/v1
+  anchors:
+    base: &base
+      vars:
+        user: a
+  steps:
+    - <<: *base
+      protocol: http
+      request:
+        method: GET
+        url: '{{vars.us$0er}}'
+operation: rename
+newName: account
+expect:
+  renameError: "alias or merge key"
+---
+name: "a variable bound through a merge key is not renamed"
+document: |
+  schemaVersion: scenario/v1
+  anchors:
+    bound: &bound
+      user: '{{response.body.name}}'
+  steps:
+    - protocol: http
+      request:
+        method: GET
+        url: http://example.com
+      bind:
+        vars:
+          <<: *bound
+    - protocol: http
+      request:
+        method: GET
+        url: '{{vars.us$0er}}'
+operation: rename
+newName: account
+expect:
+  renameError: "alias or merge key"
+---
+name: "a file with ytt annotations is not renamed"
+document: |
+  #@ load("@ytt:data", "data")
+  schemaVersion: scenario/v1
+  vars: #@ data.values.vars
+  steps:
+    - protocol: http
+      request:
+        method: GET
+        url: '{{vars.mes$0sage}}'
+operation: rename
+newName: greeting
+expect:
+  renameError: "ytt"
+---
+name: "an include filled in by ytt stops the rename"
+document: |
+  schemaVersion: scenario/v1
+  vars:
+    us$0er: a
+  steps:
+    - include: #@ child
+operation: rename
+newName: account
+expect:
+  renameError: "ytt"
+---
+name: "a new name with a $ is rejected"
+document: |
+  schemaVersion: scenario/v1
+  vars:
+    us$0er: alice
+operation: rename
+newName: "us$er"
+expect:
+  renameError: "not a valid name"
+---
+name: "a name used only in another YAML document is free"
+document: |
+  schemaVersion: scenario/v1
+  steps:
+    - protocol: http
+      request:
+        method: GET
+        url: '{{vars.host ?? "x"}}'
+  ---
+  schemaVersion: scenario/v1
+  vars:
+    us$0er: a
+  steps:
+    - protocol: http
+      request:
+        method: GET
+        url: '{{vars.user}}'
+operation: rename
+newName: host
+expect:
+  renameEdits: ["9:2-6", "14:19-23"]
+---
+name: "ytt default files of scenarigo.yaml stop the rename"
+files:
+  scenarigo.yaml: |
+    schemaVersion: config/v1
+    input:
+      yaml:
+        ytt:
+          enabled: true
+          defaultFiles:
+            - overlay.yaml
+  overlay.yaml: |
+    #@ load("@ytt:overlay", "overlay")
+    #@overlay/match by=overlay.all, expects="1+"
+    ---
+    vars:
+      #@overlay/match missing_ok=True
+      user: from-overlay
+document: |
+  schemaVersion: scenario/v1
+  vars:
+    user: a
+  steps:
+    - protocol: http
+      request:
+        method: GET
+        url: 'http://x/{{vars.us$0er}}'
+operation: rename
+newName: account
+expect:
+  renameError: "enables ytt"
+---
+name: "a ytt/v1 document that lists the file with an overlay stops the rename"
+files:
+  scenarigo.yaml: |
+    schemaVersion: config/v1
+    input:
+      excludes:
+        - \.ytt\.yaml$
+      yaml:
+        ytt:
+          enabled: true
+  gen.yaml: |
+    schemaVersion: ytt/v1
+    files:
+      - test.yaml
+      - overlay.ytt.yaml
+  overlay.ytt.yaml: |
+    #@ load("@ytt:overlay", "overlay")
+    #@overlay/match by=overlay.all, expects="1+"
+    ---
+    vars:
+      #@overlay/match missing_ok=True
+      user: from-overlay
+document: |
+  schemaVersion: scenario/v1
+  vars:
+    user: a
+  steps:
+    - protocol: http
+      request:
+        method: GET
+        url: 'http://x/{{vars.us$0er}}'
+operation: rename
+newName: account
+expect:
+  renameError: "enables ytt"
+---
+name: "a scenarigo.yaml that does not parse and mentions ytt stops the rename"
+files:
+  scenarigo.yaml: |
+    schemaVersion: config/v1
+    input:
+      yaml:
+        ytt: {enabled: true
+document: |
+  schemaVersion: scenario/v1
+  vars:
+    us$0er: a
+  steps:
+    - protocol: http
+      request:
+        method: GET
+        url: '{{vars.user}}'
+operation: rename
+newName: account
+expect:
+  renameError: "mentions ytt and the server cannot read whether it enables it"
+---
+name: "a scenarigo.yaml that does not parse and spells ytt with an escape stops the rename"
+files:
+  scenarigo.yaml: |
+    schemaVersion: config/v1
+    input:
+      yaml:
+        "\x79tt": {enabled: true
+document: |
+  schemaVersion: scenario/v1
+  vars:
+    us$0er: a
+  steps:
+    - protocol: http
+      request:
+        method: GET
+        url: '{{vars.user}}'
+operation: rename
+newName: account
+expect:
+  renameError: "mentions ytt and the server cannot read whether it enables it"
+---
+name: "a scenarigo.yaml that does not parse without ytt does not stop the rename"
+files:
+  scenarigo.yaml: |
+    schemaVersion: config/v1
+    input:
+      excludes: [a
+document: |
+  schemaVersion: scenario/v1
+  vars:
+    us$0er: a
+  steps:
+    - protocol: http
+      request:
+        method: GET
+        url: '{{vars.user}}'
+operation: rename
+newName: account
+expect:
+  renameEdits: ["2:2-6", "7:19-23"]
+---
+name: "ytt enabled: False does not stop the rename"
+files:
+  scenarigo.yaml: |
+    schemaVersion: config/v1
+    input:
+      yaml:
+        ytt:
+          enabled: False
+          defaultFiles:
+            - overlay.yaml
+document: |
+  schemaVersion: scenario/v1
+  vars:
+    us$0er: a
+  steps:
+    - protocol: http
+      request:
+        method: GET
+        url: '{{vars.user}}'
+operation: rename
+newName: account
+expect:
+  renameEdits: ["2:2-6", "7:19-23"]
+---
+name: "default files of a disabled ytt do not stop the rename"
+files:
+  scenarigo.yaml: |
+    schemaVersion: config/v1
+    input:
+      yaml:
+        ytt:
+          enabled: false
+          defaultFiles:
+            - overlay.yaml
+document: |
+  schemaVersion: scenario/v1
+  vars:
+    us$0er: a
+  steps:
+    - protocol: http
+      request:
+        method: GET
+        url: '{{vars.user}}'
+operation: rename
+newName: account
+expect:
+  renameEdits: ["2:2-6", "7:19-23"]
+---
+name: "default files of a ytt without enabled do not stop the rename"
+files:
+  scenarigo.yaml: |
+    schemaVersion: config/v1
+    input:
+      yaml:
+        ytt:
+          defaultFiles:
+            - overlay.yaml
+document: |
+  schemaVersion: scenario/v1
+  vars:
+    us$0er: a
+  steps:
+    - protocol: http
+      request:
+        method: GET
+        url: '{{vars.user}}'
+operation: rename
+newName: account
+expect:
+  renameEdits: ["2:2-6", "7:19-23"]
+---
+name: "ytt enabled through a complex key stops the rename"
+files:
+  scenarigo.yaml: |
+    schemaVersion: config/v1
+    input:
+      yaml:
+        ytt:
+          ? enabled
+          : true
+document: |
+  schemaVersion: scenario/v1
+  vars:
+    us$0er: a
+  steps:
+    - protocol: http
+      request:
+        method: GET
+        url: '{{vars.user}}'
+operation: rename
+newName: account
+expect:
+  renameError: "enables ytt"
+---
+name: "ytt enabled through a tagged merge key stops the rename"
+files:
+  scenarigo.yaml: |
+    schemaVersion: config/v1
+    input:
+      yaml:
+        ytt:
+          !!merge <<: {enabled: true}
+document: |
+  schemaVersion: scenario/v1
+  vars:
+    us$0er: a
+  steps:
+    - protocol: http
+      request:
+        method: GET
+        url: '{{vars.user}}'
+operation: rename
+newName: account
+expect:
+  renameError: "enables ytt"
+---
+name: "a scenarigo.yaml that go-yaml panics on does not stop the rename"
+files:
+  scenarigo.yaml: |
+    %TAG !! tag:example.com,2000:
+    ---
+    schemaVersion: !!str
+document: |
+  schemaVersion: scenario/v1
+  vars:
+    us$0er: a
+  steps:
+    - protocol: http
+      request:
+        method: GET
+        url: '{{vars.user}}'
+operation: rename
+newName: account
+expect:
+  renameEdits: ["2:2-6", "7:19-23"]
+---
+name: "ytt enabled next to nested aliases in scenarigo.yaml stops the rename as unreadable"
+files:
+  scenarigo.yaml: |
+    schemaVersion: config/v1
+    vars:
+      l0: &l0 [a, b]
+      l1: &l1 [*l0, *l0]
+      l2: &l2 [*l1, *l1]
+      l3: &l3 [*l2, *l2]
+      l4: &l4 [*l3, *l3]
+      l5: &l5 [*l4, *l4]
+      l6: &l6 [*l5, *l5]
+      l7: &l7 [*l6, *l6]
+      l8: &l8 [*l7, *l7]
+      l9: &l9 [*l8, *l8]
+      l10: &l10 [*l9, *l9]
+      l11: &l11 [*l10, *l10]
+      l12: &l12 [*l11, *l11]
+      l13: &l13 [*l12, *l12]
+      l14: &l14 [*l13, *l13]
+      l15: &l15 [*l14, *l14]
+      l16: &l16 [*l15, *l15]
+      l17: &l17 [*l16, *l16]
+      l18: &l18 [*l17, *l17]
+      l19: &l19 [*l18, *l18]
+      l20: &l20 [*l19, *l19]
+      l21: &l21 [*l20, *l20]
+      l22: &l22 [*l21, *l21]
+      l23: &l23 [*l22, *l22]
+      l24: &l24 [*l23, *l23]
+      l25: &l25 [*l24, *l24]
+      l26: &l26 [*l25, *l25]
+      l27: &l27 [*l26, *l26]
+      l28: &l28 [*l27, *l27]
+      l29: &l29 [*l28, *l28]
+      l30: &l30 [*l29, *l29]
+      l31: &l31 [*l30, *l30]
+      l32: &l32 [*l31, *l31]
+      l33: &l33 [*l32, *l32]
+      l34: &l34 [*l33, *l33]
+      l35: &l35 [*l34, *l34]
+      l36: &l36 [*l35, *l35]
+      l37: &l37 [*l36, *l36]
+      l38: &l38 [*l37, *l37]
+      l39: &l39 [*l38, *l38]
+      l40: &l40 [*l39, *l39]
+    protocols:
+      http:
+        a: *l40
+    input:
+      yaml:
+        ytt:
+          enabled: true
+document: |
+  schemaVersion: scenario/v1
+  vars:
+    us$0er: a
+  steps:
+    - protocol: http
+      request:
+        method: GET
+        url: '{{vars.user}}'
+operation: rename
+newName: account
+expect:
+  renameError: "mentions ytt and the server cannot read whether it enables it"
+---
+name: "ytt enabled next to merge keys under merge keys in scenarigo.yaml stops the rename as unreadable"
+files:
+  scenarigo.yaml: |
+    schemaVersion: config/v1
+    vars:
+      l0: &l0 {a: 1}
+      l1: &l1 {<<: *l0, s1: {<<: *l0}}
+      l2: &l2 {<<: *l1, s2: {<<: *l1}}
+      l3: &l3 {<<: *l2, s3: {<<: *l2}}
+      l4: &l4 {<<: *l3, s4: {<<: *l3}}
+      l5: &l5 {<<: *l4, s5: {<<: *l4}}
+      l6: &l6 {<<: *l5, s6: {<<: *l5}}
+      l7: &l7 {<<: *l6, s7: {<<: *l6}}
+      l8: &l8 {<<: *l7, s8: {<<: *l7}}
+      l9: &l9 {<<: *l8, s9: {<<: *l8}}
+      l10: &l10 {<<: *l9, s10: {<<: *l9}}
+      l11: &l11 {<<: *l10, s11: {<<: *l10}}
+      l12: &l12 {<<: *l11, s12: {<<: *l11}}
+      l13: &l13 {<<: *l12, s13: {<<: *l12}}
+      l14: &l14 {<<: *l13, s14: {<<: *l13}}
+      l15: &l15 {<<: *l14, s15: {<<: *l14}}
+      l16: &l16 {<<: *l15, s16: {<<: *l15}}
+      l17: &l17 {<<: *l16, s17: {<<: *l16}}
+      l18: &l18 {<<: *l17, s18: {<<: *l17}}
+      l19: &l19 {<<: *l18, s19: {<<: *l18}}
+      l20: &l20 {<<: *l19, s20: {<<: *l19}}
+      l21: &l21 {<<: *l20, s21: {<<: *l20}}
+      l22: &l22 {<<: *l21, s22: {<<: *l21}}
+      l23: &l23 {<<: *l22, s23: {<<: *l22}}
+      l24: &l24 {<<: *l23, s24: {<<: *l23}}
+      l25: &l25 {<<: *l24, s25: {<<: *l24}}
+      l26: &l26 {<<: *l25, s26: {<<: *l25}}
+      l27: &l27 {<<: *l26, s27: {<<: *l26}}
+      l28: &l28 {<<: *l27, s28: {<<: *l27}}
+      l29: &l29 {<<: *l28, s29: {<<: *l28}}
+      l30: &l30 {<<: *l29, s30: {<<: *l29}}
+      l31: &l31 {<<: *l30, s31: {<<: *l30}}
+      l32: &l32 {<<: *l31, s32: {<<: *l31}}
+      l33: &l33 {<<: *l32, s33: {<<: *l32}}
+      l34: &l34 {<<: *l33, s34: {<<: *l33}}
+      l35: &l35 {<<: *l34, s35: {<<: *l34}}
+      l36: &l36 {<<: *l35, s36: {<<: *l35}}
+      l37: &l37 {<<: *l36, s37: {<<: *l36}}
+      l38: &l38 {<<: *l37, s38: {<<: *l37}}
+      l39: &l39 {<<: *l38, s39: {<<: *l38}}
+      l40: &l40 {<<: *l39, s40: {<<: *l39}}
+    input:
+      yaml:
+        ytt:
+          enabled: true
+document: |
+  schemaVersion: scenario/v1
+  vars:
+    us$0er: a
+  steps:
+    - protocol: http
+      request:
+        method: GET
+        url: '{{vars.user}}'
+operation: rename
+newName: account
+expect:
+  renameError: "mentions ytt and the server cannot read whether it enables it"
+---
+name: "ytt disabled in a scenarigo.yaml the loader rejects for another reason does not stop the rename"
+files:
+  scenarigo.yaml: |
+    schemaVersion: config/v1
+    scenarios: [missing]
+    outptu: {}
+    input:
+      yaml:
+        ytt:
+          enabled: false
+document: |
+  schemaVersion: scenario/v1
+  vars:
+    us$0er: a
+  steps:
+    - protocol: http
+      request:
+        method: GET
+        url: '{{vars.user}}'
+operation: rename
+newName: account
+expect:
+  renameEdits: ["2:2-6", "7:19-23"]
+---
+name: "ytt enabled in a scenarigo.yaml the loader rejects for another reason stops the rename"
+files:
+  scenarigo.yaml: |
+    schemaVersion: config/v1
+    scenarios: [missing]
+    outptu: {}
+    input:
+      yaml:
+        ytt:
+          enabled: true
+document: |
+  schemaVersion: scenario/v1
+  vars:
+    us$0er: a
+  steps:
+    - protocol: http
+      request:
+        method: GET
+        url: '{{vars.user}}'
+operation: rename
+newName: account
+expect:
+  renameError: "enables ytt"

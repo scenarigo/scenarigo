@@ -14,12 +14,18 @@ import (
 // aliases resolve to the anchors of their document and those before it, and
 // merge keys (<<: *base) add the entries of the merged mappings. An alias to an
 // anchor written later in its document resolves too, which the loader rejects.
+// An anchor name defined twice in a document resolves to the definition written
+// last in the text; the loader can take the other, since it registers anchors
+// in the order in which it decodes the fields of its type.
 type yamlView struct {
 	anchors map[string]ast.Node
+	// cutShort records that unwrap gave up on a node at maxAliasDepth, where
+	// the loader may still read a value.
+	cutShort bool
 }
 
-// maxAliasDepth bounds the aliases behind one value, so that an anchor that
-// aliases itself cannot loop.
+// maxAliasDepth bounds the anchors, tags and aliases unwrap follows for one
+// value, so that an anchor that aliases itself cannot loop.
 const maxAliasDepth = 16
 
 // yamlDocuments returns the documents of a file, each with a view that reads
@@ -64,6 +70,7 @@ func (v *yamlView) unwrap(node ast.Node) ast.Node {
 			return node
 		}
 	}
+	v.cutShort = true
 	return nil
 }
 
@@ -88,6 +95,18 @@ func (v *yamlView) entries(node ast.Node) []*ast.MappingValueNode {
 // that stops a cycle, and keeps <<: [*a, *a, *a] from growing exponentially
 // with the depth of the merges.
 func (v *yamlView) expand(node ast.Node, seen map[ast.Node]bool) []*ast.MappingValueNode {
+	return v.expandWith(node, seen, isMergeKey)
+}
+
+// isMergeKey reports whether key is a merge key written as a plain <<, the
+// merge keys the view reads in scenarios.
+func isMergeKey(key ast.MapKeyNode) bool {
+	_, ok := key.(*ast.MergeKeyNode)
+	return ok
+}
+
+// expandWith is expand with merge telling merge keys from other keys.
+func (v *yamlView) expandWith(node ast.Node, seen map[ast.Node]bool, merge func(ast.MapKeyNode) bool) []*ast.MappingValueNode {
 	target := v.unwrap(node)
 	if target == nil || seen[target] {
 		return nil
@@ -104,17 +123,17 @@ func (v *yamlView) expand(node ast.Node, seen map[ast.Node]bool) []*ast.MappingV
 	}
 	var out []*ast.MappingValueNode
 	for _, mv := range slices.Backward(values) {
-		if _, ok := mv.Key.(*ast.MergeKeyNode); !ok {
+		if mv.Key == nil || !merge(mv.Key) {
 			out = append(out, mv)
 			continue
 		}
 		switch m := v.unwrap(mv.Value).(type) {
 		case *ast.SequenceNode:
 			for _, item := range slices.Backward(m.Values) {
-				out = append(out, v.expand(item, seen)...)
+				out = append(out, v.expandWith(item, seen, merge)...)
 			}
 		default:
-			out = append(out, v.expand(m, seen)...)
+			out = append(out, v.expandWith(m, seen, merge)...)
 		}
 	}
 	return out
@@ -220,4 +239,21 @@ func documentFields(v *yamlView, node ast.Node) []*yamlschema.FieldInfo {
 		}
 	}
 	return fields
+}
+
+// hasAlias reports whether node holds an alias.
+func hasAlias(node ast.Node) bool {
+	f := &aliasFinder{}
+	ast.Walk(f, node)
+	return f.found
+}
+
+type aliasFinder struct{ found bool }
+
+func (f *aliasFinder) Visit(node ast.Node) ast.Visitor {
+	if _, ok := node.(*ast.AliasNode); ok {
+		f.found = true
+		return nil
+	}
+	return f
 }

@@ -4,6 +4,9 @@ import (
 	"strings"
 
 	"github.com/goccy/go-yaml/ast"
+	"github.com/goccy/go-yaml/lexer"
+
+	"github.com/scenarigo/scenarigo/internal/lsp/yamlutil"
 )
 
 // yttFillsValue reports whether ytt provides the value of mv. In a ytt
@@ -31,4 +34,106 @@ func yttFillsValue(text string, mv *ast.MappingValueNode) bool {
 		return false
 	}
 	return strings.HasPrefix(strings.TrimLeft(rest, " \t"), "#@")
+}
+
+// configYTT is what scenarigo.yaml says of ytt (input.yaml.ytt.enabled).
+type configYTT int
+
+const (
+	yttDisabled configYTT = iota
+	yttEnabled
+	// yttUnknown is a scenarigo.yaml that mentions ytt and that the server
+	// cannot read as the loader does: it may enable ytt.
+	yttUnknown
+)
+
+// configYTT reads scenarigo.yaml of the workspace for ytt. While ytt is
+// enabled, the default files and the overlays a ytt/v1 document lists can
+// change a scenario without annotations.
+func (s *Server) configYTT() configYTT {
+	text, _, ok := s.readConfigText()
+	if !ok {
+		return yttDisabled
+	}
+	return configYTTOf(text)
+}
+
+// configYTTOf reads the text of a scenarigo.yaml for ytt, with the parser and
+// the view that read scenarios, and not with the loader: go-yaml writes the
+// aliases of protocol options out in full, and copies what merge keys bring
+// over the whole document, before it fills a struct. Like the loader, it
+// takes a configuration of one document: every document of a file can merge
+// what the ones before it hold. A configuration with an alias is out of
+// scope: the loader resolves an alias by the order in which it decodes the
+// fields of its type, not by the text, and expands it without a bound.
+func configYTTOf(text string) configYTT {
+	read := yttUnknown
+	if parsed := yamlutil.Parse(text); parsed != nil && parsed.File != nil && len(parsed.File.Docs) == 1 && !hasAlias(parsed.File.Docs[0]) {
+		for v, d := range yamlDocuments(parsed.File) {
+			read = v.readYTT(d.Body)
+		}
+	}
+	if read == yttUnknown && !mentionsYTT(text) {
+		return yttDisabled
+	}
+	return read
+}
+
+// readYTT reads input.yaml.ytt.enabled of a configuration document: a scalar
+// other than false, null and the empty string enables ytt, which only refuses
+// more where the loader rejects the value. The keys are read as the loader
+// decodes them: a key under "?", a tag or an anchor names the key it
+// resolves to, and a tagged merge key merges.
+func (v *yamlView) readYTT(body ast.Node) configYTT {
+	node := body
+	for _, key := range []string{"input", "yaml", "ytt", "enabled"} {
+		node = v.configEntryValue(node, key)
+	}
+	enabled := v.stringValue(node)
+	switch {
+	case enabled != "" && !strings.EqualFold(enabled, "false"):
+		return yttEnabled
+	case v.cutShort:
+		return yttUnknown
+	default:
+		return yttDisabled
+	}
+}
+
+// configEntryValue returns the value of key in the mapping node, with what
+// its merge keys bring, the one written last first, or nil.
+func (v *yamlView) configEntryValue(node ast.Node, key string) ast.Node {
+	for _, mv := range v.expandWith(node, map[ast.Node]bool{}, ast.MapKeyNode.IsMergeKey) {
+		if mv.Key != nil && v.configKeyName(mv.Key) == key {
+			return mv.Value
+		}
+	}
+	return nil
+}
+
+// configKeyName returns the name the loader decodes a mapping key to.
+func (v *yamlView) configKeyName(key ast.MapKeyNode) string {
+	node := ast.Node(key)
+	for range maxAliasDepth {
+		k, ok := v.unwrap(node).(*ast.MappingKeyNode)
+		if !ok {
+			break
+		}
+		node = k.Value
+	}
+	return v.stringValue(node)
+}
+
+// mentionsYTT reports whether text mentions ytt, also through the escapes
+// of a quoted key such as "\x79tt".
+func mentionsYTT(text string) bool {
+	if strings.Contains(text, "ytt") {
+		return true
+	}
+	for _, tk := range lexer.Tokenize(text) {
+		if strings.Contains(tk.Value, "ytt") {
+			return true
+		}
+	}
+	return false
 }
