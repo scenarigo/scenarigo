@@ -128,12 +128,22 @@ test/examples:
 		exit 1; \
 	fi
 
+# A plugin module requires the latest release of scenarigo, and the workspace builds it with the
+# scenarigo of this checkout. When this checkout requires newer dependencies than that release,
+# the two go.mod files of the workspace disagree, and the module graph of the workspace can then
+# hold a module that neither of them names. An old google.golang.org/genproto got in that way: its
+# packages also exist in google.golang.org/genproto/googleapis/rpc, so imports became ambiguous.
+# So the plugin module takes the requirements of this checkout before it joins the workspace.
+# "go work sync" aligns them too, but it also writes to the go.mod of this checkout.
 test/examples/%:
 	@dir=examples/$*; \
 	if [ -d $(CURDIR)/$${dir}/plugin/src ]; then \
 		cd $(CURDIR)/$${dir}/plugin/src; \
 		rm -f go.work go.work.sum; \
 		$(GO) get github.com/scenarigo/scenarigo@latest ; \
+		$(GO) mod edit -replace github.com/scenarigo/scenarigo=../../../.. ; \
+		$(GO) mod tidy ; \
+		$(GO) mod edit -dropreplace github.com/scenarigo/scenarigo ; \
 		$(GO) work init . ../../../..; \
 	fi; \
 	cd $(CURDIR)/$$dir; \
