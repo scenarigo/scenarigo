@@ -276,55 +276,62 @@ func TestParallel_RandomTrees(t *testing.T) {
 	for _, limit := range []int{1, 2, 3} {
 		t.Run(fmt.Sprintf("limit=%d", limit), func(t *testing.T) {
 			for seed := range uint64(seeds) {
-				// A seed that -run or -skip filters out does not start.
-				var started, ended bool
-				t.Run(fmt.Sprintf("seed=%d", seed), func(t *testing.T) {
-					started = true
-					g := &treeGenerator{rng: rand.New(rand.NewPCG(uint64(limit), seed))} //nolint:gosec // reproducible test input
-					root := g.node(0, false)
-					root.name = "root"
-					defer func() {
-						if t.Failed() {
-							t.Logf("limit=%d seed=%d tree: %s", limit, seed, root)
-						}
-					}()
-					ctx := newTestContext(WithMaxParallel(limit), WithWriter(io.Discard))
-					p := &invariantProbe{ctx: ctx}
-					// Every other expectation is registered by code that the reporter runs,
-					// so without this one a reporter that runs nothing passes.
-					called := p.expectRun("function of root")
-					runWithin(t, func(r Reporter) {
-						called()
-						p.body(r, root, 1)
-					}, ctx)
-					ended = true
-
-					p.mu.Lock()
-					defer p.mu.Unlock()
-					for i, v := range p.violations {
-						if i == 3 {
-							t.Errorf("and %d more violations", len(p.violations)-i)
-							break
-						}
-						t.Error(v)
-					}
-					for _, reg := range p.registered {
-						if reg.runs != 1 {
-							t.Errorf("expect the %s to run once but got %d runs", reg.label, reg.runs)
-						}
-					}
-					if got, expect := runningCount(ctx), 1; got != expect {
-						t.Errorf("expect the running count to return to %d but got %d", expect, got)
-					}
-					if got, expect := ctx.waitings(), int64(0); got != expect {
-						t.Errorf("expect %d waiting tests but got %d", expect, got)
-					}
-				})
-				if started && !ended {
-					// The goroutines of a blocked run never end; stop before they pile up.
+				g := &treeGenerator{rng: rand.New(rand.NewPCG(uint64(limit), seed))} //nolint:gosec // reproducible test input
+				root := g.node(0, false)
+				root.name = "root"
+				if !runTree(t, fmt.Sprintf("seed=%d", seed), limit, root) {
 					t.Fatalf("stopped at seed=%d because its run did not end", seed)
 				}
 			}
 		})
 	}
+}
+
+// runTree runs root as the subtest name with the parallel limit and checks the run.
+// It returns false if the run did not end. The caller has to stop then: the goroutines of
+// a blocked run never end, so they would pile up.
+func runTree(t *testing.T, name string, limit int, root *treeNode) bool {
+	t.Helper()
+	// A subtest that -run or -skip filters out does not start.
+	var started, ended bool
+	t.Run(name, func(t *testing.T) {
+		started = true
+		defer func() {
+			if t.Failed() {
+				t.Logf("tree: %s", root)
+			}
+		}()
+		ctx := newTestContext(WithMaxParallel(limit), WithWriter(io.Discard))
+		p := &invariantProbe{ctx: ctx}
+		// Every other expectation is registered by code that the reporter runs,
+		// so without this one a reporter that runs nothing passes.
+		called := p.expectRun("function of root")
+		runWithin(t, func(r Reporter) {
+			called()
+			p.body(r, root, 1)
+		}, ctx)
+		ended = true
+
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		for i, v := range p.violations {
+			if i == 3 {
+				t.Errorf("and %d more violations", len(p.violations)-i)
+				break
+			}
+			t.Error(v)
+		}
+		for _, reg := range p.registered {
+			if reg.runs != 1 {
+				t.Errorf("expect the %s to run once but got %d runs", reg.label, reg.runs)
+			}
+		}
+		if got, expect := runningCount(ctx), 1; got != expect {
+			t.Errorf("expect the running count to return to %d but got %d", expect, got)
+		}
+		if got, expect := ctx.waitings(), int64(0); got != expect {
+			t.Errorf("expect %d waiting tests but got %d", expect, got)
+		}
+	})
+	return !started || ended
 }

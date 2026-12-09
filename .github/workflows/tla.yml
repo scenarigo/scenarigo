@@ -1,0 +1,22 @@
+name: tla
+on:
+  pull_request:
+    paths:
+      - reporter/tla/**
+      - .github/workflows/tla.yml
+jobs:
+  tlc:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    - name: Download the TLA+ tools
+      # v1.8.0 is a rolling release whose files are replaced, so its checksum does not hold.
+      run: |
+        curl -fsSL -o "$RUNNER_TEMP/tla2tools.jar" https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar
+        echo "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88  $RUNNER_TEMP/tla2tools.jar" | sha256sum --check
+    - name: Check the translation
+      run: reporter/tla/check.sh "$RUNNER_TEMP/tla2tools.jar" translation
+    - name: Check the model
+      run: reporter/tla/check.sh "$RUNNER_TEMP/tla2tools.jar"
