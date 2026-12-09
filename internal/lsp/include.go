@@ -3,6 +3,7 @@ package lsp
 import (
 	"io/fs"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -86,10 +87,51 @@ type includeIndex struct {
 	open     map[string]bool     // paths whose entry comes from an open buffer
 	partial  bool                // the walk missed a file or stopped at a bound
 	dropped  map[string]bool     // included paths that lost an includer since takeDroppedIncludes
+	// unreadable holds the files read after the walk that exist and could
+	// not be read for their includes, and the open buffers that do not
+	// parse and mention include; the index is not complete while one of
+	// them is. What lies where the walk leaves out (see walkSkips) never
+	// makes it incomplete: it counts only through an open buffer that
+	// parses.
+	unreadable map[string]bool
+}
+
+// skippedDirName reports whether the walk of an include index leaves out
+// directories of that name (see walkSkips).
+func skippedDirName(name string) bool {
+	return strings.HasPrefix(name, ".") || name == "node_modules" || name == "vendor"
+}
+
+// walkSkips reports whether the include index at root leaves out what lies
+// directly in the directory dir: a directory from the innermost workspace
+// folder that holds dir under root (or root) down to dir has a name the walk
+// skips. A workspace folder is never left out, whatever its name.
+func (s *Server) walkSkips(root, dir string) bool {
+	base := root
+	for _, f := range s.containingFolders(dir) {
+		if p := folderPath(f); pathWithin(p, root) {
+			base = p
+			break
+		}
+	}
+	rel, err := filepath.Rel(base, dir)
+	if err != nil || rel == "." {
+		return false
+	}
+	return slices.ContainsFunc(strings.Split(rel, string(filepath.Separator)), skippedDirName)
+}
+
+// holdsFolder reports whether a workspace folder lies under the directory
+// dir, which the walk then goes through even when it leaves dir out.
+func (s *Server) holdsFolder(dir string) bool {
+	return slices.ContainsFunc(s.folders, func(f string) bool {
+		p := folderPath(f)
+		return p != dir && pathWithin(p, dir)
+	})
 }
 
 func (s *Server) buildIncludeIndex(rootPath string) *includeIndex {
-	idx := &includeIndex{root: rootPath, includes: map[string][]string{}, open: map[string]bool{}, dropped: map[string]bool{}}
+	idx := &includeIndex{root: rootPath, includes: map[string][]string{}, open: map[string]bool{}, dropped: map[string]bool{}, unreadable: map[string]bool{}}
 	visited, size := 0, 0
 	_ = filepath.WalkDir(rootPath, func(p string, d fs.DirEntry, err error) error {
 		if visited++; visited > maxIncludeScanEntries {
@@ -101,12 +143,17 @@ func (s *Server) buildIncludeIndex(rootPath string) *includeIndex {
 			return nil //nolint:nilerr // skip what cannot be read
 		}
 		if d.IsDir() {
-			if p != rootPath && (strings.HasPrefix(d.Name(), ".") || d.Name() == "node_modules" || d.Name() == "vendor") {
+			// Below a directory it leaves out, the walk goes only towards the
+			// workspace folders that lie there.
+			if p != rootPath && s.walkSkips(rootPath, p) && !s.holdsFolder(p) {
 				return filepath.SkipDir
 			}
 			return nil
 		}
-		if ext := filepath.Ext(p); ext != ".yaml" && ext != ".yml" {
+		if ext := filepath.Ext(p); ext != extYAML && ext != extYML {
+			return nil
+		}
+		if s.walkSkips(rootPath, filepath.Dir(p)) {
 			return nil
 		}
 		data, ok := readScannedFile(p)
@@ -138,6 +185,23 @@ func (idx *includeIndex) setText(path, text string) bool {
 	parsed := yamlutil.Parse(text)
 	idx.set(path, parsed)
 	return parsed != nil
+}
+
+// readFile records the includes of the file at path from the disk. A file
+// that is gone has none; one that exists and cannot be read for them leaves
+// the index incomplete until it can.
+func (idx *includeIndex) readFile(path string) {
+	data, ok := readScannedFile(path)
+	if ok && idx.setText(path, string(data)) {
+		delete(idx.unreadable, path)
+		return
+	}
+	idx.set(path, nil)
+	if _, err := os.Lstat(path); err != nil && isGone(err) {
+		delete(idx.unreadable, path)
+		return
+	}
+	idx.unreadable[path] = true
 }
 
 // set records the includes of the file at path from its parsed text.
@@ -174,39 +238,57 @@ func includeValues(parsed *yamlutil.Document) []string {
 	return out
 }
 
-// includeEdges returns the includes of the workspace as includer path ->
-// included paths, and whether the walk read all of a workspace. Open buffers
-// win over the files on disk; a buffer closed since the last call gives the
-// file on disk back its say, unsaved edits dropped.
-func (s *Server) includeEdges() (map[string][]string, bool) {
-	rootPath := uriToPath(s.rootURI)
+// includeEdges returns the includes of the workspace folder whose index
+// covers path (see includeRootOf) as includer path -> included paths, and
+// whether they are complete: the walk read all of the folder, and every file
+// read since and every open buffer outside what the walk leaves out could be
+// read for its includes. Open
+// buffers win over the files on disk; a buffer closed since the last call
+// gives the file on disk back its say, unsaved edits dropped.
+func (s *Server) includeEdges(path string) (map[string][]string, bool) {
+	rootPath := s.includeRootOf(path)
 	if rootPath == "" {
 		return nil, false
 	}
-	rootPath = filepath.Clean(rootPath)
 	s.includeIndexMu.Lock()
 	defer s.includeIndexMu.Unlock()
-	if s.includeIndex == nil || s.includeIndex.root != rootPath {
-		s.includeIndex = s.buildIncludeIndex(rootPath)
+	idx := s.includeIndexes[rootPath]
+	if idx == nil {
+		idx = s.buildIncludeIndex(rootPath)
+		if s.includeIndexes == nil {
+			s.includeIndexes = map[string]*includeIndex{}
+		}
+		s.includeIndexes[rootPath] = idx
 	}
-	idx := s.includeIndex
 	open := map[string]bool{}
 	for _, uri := range s.docs.URIs() {
 		if p := uriToPath(uri); strings.HasPrefix(p, rootPath+string(filepath.Separator)) {
 			if doc := s.docs.Get(uri); doc != nil {
+				// A buffer that does not parse keeps the includes of its last
+				// parse, which may not be those of its text.
 				idx.set(p, doc.Parsed)
+				stale := doc.Parsed == nil || doc.Parsed.Text != doc.Text
+				if stale && strings.Contains(doc.Text, "include") && !s.walkSkips(rootPath, filepath.Dir(p)) {
+					idx.unreadable[p] = true
+				} else {
+					delete(idx.unreadable, p)
+				}
 				open[p] = true
 			}
 		}
 	}
 	for p := range idx.open {
-		if !open[p] {
-			data, _ := readScannedFile(p)
-			idx.setText(p, string(data))
+		switch {
+		case open[p]:
+		case s.walkSkips(rootPath, filepath.Dir(p)):
+			idx.set(p, nil)
+			delete(idx.unreadable, p)
+		default:
+			idx.readFile(p)
 		}
 	}
 	idx.open = open
-	return maps.Clone(idx.includes), !idx.partial
+	return maps.Clone(idx.includes), !idx.partial && len(idx.unreadable) == 0
 }
 
 // takeDroppedIncludes returns the paths that lost an includer since the last
@@ -215,11 +297,15 @@ func (s *Server) includeEdges() (map[string][]string, bool) {
 func (s *Server) takeDroppedIncludes() []string {
 	s.includeIndexMu.Lock()
 	defer s.includeIndexMu.Unlock()
-	if s.includeIndex == nil {
-		return nil
+	var dropped []string
+	for _, idx := range s.includeIndexes {
+		for p := range idx.dropped {
+			if !slices.Contains(dropped, p) {
+				dropped = append(dropped, p)
+			}
+		}
+		clear(idx.dropped)
 	}
-	dropped := slices.Collect(maps.Keys(s.includeIndex.dropped))
-	clear(s.includeIndex.dropped)
 	return dropped
 }
 
@@ -263,7 +349,7 @@ func (s *Server) includerNames(path string) (templateDefinitions, bool) {
 	if path == "" {
 		return defs, true
 	}
-	edges, complete := s.includeEdges()
+	edges, complete := s.includeEdges(path)
 	for _, includer := range reachable(invertEdges(edges), path) {
 		names, ok := s.scenarioNames(includer, true)
 		defs.merge(names)
@@ -273,27 +359,34 @@ func (s *Server) includerNames(path string) (templateDefinitions, bool) {
 }
 
 // publishDependentDiagnostics publishes the diagnostics of the other open
-// documents that can use the names of uri again: all of them for
-// scenarigo.yaml, otherwise the scenarios it includes and those that include
-// it, and those it included until this change. Without a workspace a scenario
-// has none: the includes are not indexed.
+// documents that can use the names of uri again: those of its workspace folder
+// for scenarigo.yaml, otherwise the scenarios it includes and those that
+// include it, and those it included until this change. Without a workspace a
+// scenario has none: the includes are not indexed.
 func (s *Server) publishDependentDiagnostics(uri string) {
 	open := s.docs.URIs()
 	if len(open) == 0 || (len(open) == 1 && open[0] == uri) {
 		return
 	}
 	path := uriToPath(uri)
-	rootPath := uriToPath(s.rootURI)
-	isConfig := rootPath != "" && path == filepath.Join(rootPath, "scenarigo.yaml")
+	// The scenarigo.yaml of a folder, also one just closed that never was
+	// on disk and so no longer makes its folder the folder of its documents.
+	configDir := ""
+	if filepath.Base(path) == "scenarigo.yaml" && slices.ContainsFunc(s.configFolders(), func(f string) bool { return folderPath(f) == filepath.Dir(path) }) {
+		configDir = filepath.Dir(path)
+	}
+	isConfig := configDir != ""
 	related := map[string]bool{}
 	if !isConfig {
-		edges, _ := s.includeEdges()
+		edges, _ := s.includeEdges(path)
 		for _, p := range slices.Concat(reachable(edges, path), reachable(invertEdges(edges), path), s.takeDroppedIncludes()) {
 			related[p] = true
 		}
 	}
 	for _, other := range open {
-		if other != uri && (isConfig || related[uriToPath(other)]) {
+		usesConfig := isConfig && (pathWithin(uriToPath(other), configDir) || folderPath(s.folderOf(other)) == configDir)
+		if other != uri && (usesConfig || related[uriToPath(other)]) {
+			s.useFolderOf(other)
 			s.publishDiagnostics(other)
 		}
 	}

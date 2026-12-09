@@ -28,10 +28,10 @@ import (
 //     alias reuses would change what the alias brings too;
 //   - a YAML document that an alias links with another document of the file
 //     shares names with it that a rename of one document would miss;
-//   - a file with ytt annotations is not renamed, nor any file of the
-//     workspace while scenarigo.yaml enables ytt, or mentions it where the
-//     server cannot read whether it does: ytt can fill in or overlay names,
-//     step ids and includes;
+//   - a file with ytt annotations is not renamed, nor any file of a
+//     workspace folder, inner folders included, while its scenarigo.yaml
+//     enables ytt, or mentions it where the server cannot read whether it
+//     does: ytt can fill in or overlay names, step ids and includes;
 //   - names that other files can use are not renamed from one file: names of
 //     a configuration file, names scenarigo.yaml also defines, the vars of a
 //     scenario that includes another one, and the names of a scenario that
@@ -178,7 +178,7 @@ func (s *Server) planRename(doc *document, pos Position) (*renamePlan, error) {
 		// As in the template diagnostics: what ytt fills in is not in this text.
 		return nil, fmt.Errorf("cannot rename %s.%s: the file has ytt annotations (#@), which can fill in names, step ids and includes that the rename cannot see", root, name)
 	}
-	if err := s.yttRefusal(root, name); err != nil {
+	if err := s.yttRefusal(uriToPath(doc.URI), root, name); err != nil {
 		return nil, err
 	}
 	if d.version == "config/v1" {
@@ -486,18 +486,19 @@ func (s *Server) checkRenameScope(doc *document, v *yamlView, lines lineIndex, d
 		return fmt.Errorf("cannot rename %s.%s: %s includes this scenario and can refer to its %s", root, name, rel, root)
 	}
 	if !complete {
-		// A file the walk did not read may include this scenario.
+		// A file that could not be read for its includes may include this
+		// scenario.
 		return fmt.Errorf("cannot rename %s.%s: the workspace could not be fully searched for scenarios that include this one, which can refer to its %s", root, name, root)
 	}
 	return nil
 }
 
-// yttRefusal returns why a rename of root.name is refused for what
-// scenarigo.yaml says of ytt, or nil.
-func (s *Server) yttRefusal(root, name string) error {
-	switch s.configYTT() {
+// yttRefusal returns why a rename of root.name in the file at path is refused
+// for what scenarigo.yaml says of ytt, or nil.
+func (s *Server) yttRefusal(path, root, name string) error {
+	switch s.configYTT(path) {
 	case yttEnabled:
-		return fmt.Errorf("cannot rename %s.%s: scenarigo.yaml enables ytt, and renames are refused in every file of the workspace while it does: its default files and ytt/v1 overlays can change the names, step ids and includes of a scenario", root, name)
+		return fmt.Errorf("cannot rename %s.%s: scenarigo.yaml enables ytt, and renames are refused in every file of its workspace folder while it does, inner folders included: its default files and ytt/v1 overlays can change the names, step ids and includes of a scenario", root, name)
 	case yttUnknown:
 		return fmt.Errorf("cannot rename %s.%s: scenarigo.yaml mentions ytt and the server cannot read whether it enables it: the default files and ytt/v1 overlays can change the names, step ids and includes of a scenario", root, name)
 	case yttDisabled:
@@ -506,16 +507,17 @@ func (s *Server) yttRefusal(root, name string) error {
 }
 
 // inIncludeRoot reports whether path is under the directory that the include
-// index walks, with the test includeEdges applies to open buffers.
+// index of includeEdges(path) walks, with the test it applies to open buffers.
 func (s *Server) inIncludeRoot(path string) bool {
-	root := filepath.Clean(uriToPath(s.rootURI))
-	return strings.HasPrefix(path, root+string(filepath.Separator))
+	root := s.includeRootOf(path)
+	return root != "" && strings.HasPrefix(path, root+string(filepath.Separator))
 }
 
 // directIncluders returns the YAML files of the workspace that include the
-// file at path, sorted, and whether the walk of the workspace read all of it.
+// file at path, sorted, and whether the includes are complete (see
+// includeEdges).
 func (s *Server) directIncluders(path string) ([]string, bool) {
-	edges, complete := s.includeEdges()
+	edges, complete := s.includeEdges(path)
 	var found []string
 	for _, includer := range invertEdges(edges)[path] {
 		if includer != path && !slices.Contains(found, includer) {
