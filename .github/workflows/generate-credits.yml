@@ -7,20 +7,22 @@ on:
     - reopened
 jobs:
   generate:
-    # Only for the Go module updates of Dependabot. On pull_request the workflow comes from the pull
-    # request, so on a github-actions update this job would give the key of the app to versions of
-    # the actions that nobody has reviewed.
-    if: startsWith(github.head_ref, 'dependabot/go_modules/') && github.actor == 'dependabot[bot]'
+    # On pull_request the workflow comes from the pull request. So on a github-actions update of
+    # Dependabot, this job runs its actions in versions that nobody has reviewed, and they can read
+    # the key of the app or the token made from it. That is why the job uses only actions that
+    # GitHub publishes (actions/*) and shell commands: do not add an action of a third party to it.
+    if: startsWith(github.head_ref, 'dependabot/') && github.actor == 'dependabot[bot]'
     runs-on: ubuntu-latest
     steps:
     # Dependabot triggers this job, so GitHub gives it the Dependabot secrets and not the Actions
     # secrets: WRITE_APP_ID and WRITE_PRIVATE_KEY have to be among them.
     - name: Generate token # required to trigger actions on the commit
       id: generate_token
-      uses: tibdex/github-app-token@3beb63f4bd073e61482598c45c71c1019b59b73a # v2.1.0
+      uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
       with:
-        app_id: ${{ secrets.WRITE_APP_ID }}
-        private_key: ${{ secrets.WRITE_PRIVATE_KEY }}
+        app-id: ${{ secrets.WRITE_APP_ID }}
+        private-key: ${{ secrets.WRITE_PRIVATE_KEY }}
+        permission-contents: write
     - name: Checkout code
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
@@ -44,8 +46,14 @@ jobs:
           go-${{ steps.setup-go.outputs.go-version }}-
     - name: Generate CREDITS
       run: make credits
-    - uses: EndBug/add-and-commit@cc9c08ba6c8df3b93a8f2db63e89b98368ae2ae8 # v11.1.1
-      with:
-        add: CREDITS
-        default_author: github_actions
-        message: 'chore(deps): generate CREDITS'
+    - name: Commit and push
+      env:
+        HEAD_REF: ${{ github.event.pull_request.head.ref }}
+      run: |
+        git add -- CREDITS
+        if git diff --cached --quiet; then
+          exit 0
+        fi
+        git -c user.name=github-actions -c 'user.email=41898282+github-actions[bot]@users.noreply.github.com' \
+          commit -m 'chore(deps): generate CREDITS'
+        git push origin "HEAD:refs/heads/$HEAD_REF"
