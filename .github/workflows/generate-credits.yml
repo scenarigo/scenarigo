@@ -1,15 +1,20 @@
 name: generate CREDITS
 on:
-  pull_request_target:
+  pull_request:
     types:
     - opened
     - synchronize
     - reopened
 jobs:
   generate:
-    if:  startsWith(github.head_ref, 'dependabot/') && github.actor == 'dependabot[bot]'
+    # Only for the Go module updates of Dependabot. On pull_request the workflow comes from the pull
+    # request, so on a github-actions update this job would give the key of the app to versions of
+    # the actions that nobody has reviewed.
+    if: startsWith(github.head_ref, 'dependabot/go_modules/') && github.actor == 'dependabot[bot]'
     runs-on: ubuntu-latest
     steps:
+    # Dependabot triggers this job, so GitHub gives it the Dependabot secrets and not the Actions
+    # secrets: WRITE_APP_ID and WRITE_PRIVATE_KEY have to be among them.
     - name: Generate token # required to trigger actions on the commit
       id: generate_token
       uses: tibdex/github-app-token@3beb63f4bd073e61482598c45c71c1019b59b73a # v2.1.0
