@@ -1,5 +1,13 @@
 # CHANGELOG
 
+## [v0.29.2](https://github.com/scenarigo/scenarigo/compare/v0.29.1...v0.29.2) - 2026-12-09
+
+### Testing
+- test(reporter): check the parallel limit on random trees by @zoncoen in https://github.com/scenarigo/scenarigo/pull/900
+- test(reporter): add a TLA+ model of the parallel-slot protocol by @zoncoen in https://github.com/scenarigo/scenarigo/pull/901
+- test(reporter): check the runs of the reporter against the TLA+ model by @zoncoen in https://github.com/scenarigo/scenarigo/pull/902
+- fix(examples): align plugin modules with the checkout before the build by @zoncoen in https://github.com/scenarigo/scenarigo/pull/907
+
 ## [v0.29.1](https://github.com/scenarigo/scenarigo/compare/v0.29.0...v0.29.1) - 2026-12-08
 
 ### Bug Fixes
