@@ -3,10 +3,20 @@ on:
   schedule:
   - cron: '0 3 * * *'
   workflow_dispatch:
+# The bump job runs modules in versions that nobody has reviewed, so the token of the workflow must
+# not be able to write, whatever the default of the repository is.
+permissions:
+  contents: read
 jobs:
-  bump-indirect-modules:
+  bump:
+    # This job builds scenarigo with modules in versions that nobody has reviewed and runs it. Code
+    # of such a module can read and change everything on the runner of the job, so the job must not
+    # get a secret: do not add a step that uses one. It must not hand anything to other jobs either,
+    # except the artifact, which the next job checks: no job output, and no cache, which any
+    # workflow of the repository could restore (hence "cache-mode: read").
     timeout-minutes: 30
     runs-on: ubuntu-latest
+    cache-mode: read
     steps:
     - name: Checkout code
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -38,6 +48,50 @@ jobs:
       run: make test/examples
     - name: Show diff
       run: git add -N . && git diff
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: bump-indirect-modules
+        path: |
+          **/go.mod
+          **/go.sum
+        if-no-files-found: error
+        retention-days: 1
+        overwrite: true
+
+  create-pull-request:
+    # This job holds the key of the app, so it must not run anything that the bump job produced:
+    # no go command, no make target. The artifact comes from a job that ran unreviewed code, so its
+    # content is not trusted either: extract it into a directory of its own, where it cannot
+    # replace a file that git or an action reads, and let the checkout decide which files to take.
+    needs: bump
+    runs-on: ubuntu-latest
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: bump-indirect-modules
+        path: ${{ runner.temp }}/bump-indirect-modules
+    - name: Copy go.mod and go.sum
+      env:
+        SRC: ${{ runner.temp }}/bump-indirect-modules
+      run: |
+        set -o pipefail
+        links=$(find "$SRC" -type l)
+        if [ -n "$links" ]; then
+          echo "::error::the artifact contains a symbolic link"
+          exit 1
+        fi
+        if [ ! -f "$SRC/go.mod" ]; then
+          echo "::error::the artifact has no go.mod at its top"
+          exit 1
+        fi
+        git ls-files -z -- ':(glob)**/go.mod' ':(glob)**/go.sum' | while IFS= read -r -d '' f; do
+          if [ -f "$SRC/$f" ]; then
+            cp -- "$SRC/$f" "$f"
+          fi
+        done
+        git diff --stat
     - name: Generate token
       id: generate_token
       uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
