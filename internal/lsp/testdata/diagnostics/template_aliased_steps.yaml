@@ -1,0 +1,108 @@
+---
+name: "the request a step adds after an aliased step sees the vars of the step"
+document: |
+  schemaVersion: scenario/v1
+  anchors:
+    s: &s
+      vars:
+        a: x
+  steps:
+    - *s
+    - <<: *s
+      protocol: http
+      request:
+        method: GET
+        url: '{{vars.a}}'
+operation: diagnostics
+expect:
+  diagnosticCount: 0
+---
+name: "the request a step adds after an aliased step reports a var the step does not define"
+document: |
+  schemaVersion: scenario/v1
+  anchors:
+    s: &s
+      vars:
+        a: x
+  steps:
+    - *s
+    - <<: *s
+      protocol: http
+      request:
+        method: GET
+        url: '{{vars.z}}'
+operation: diagnostics
+expect:
+  diagnosticCount: 1
+  diagnostics:
+    - message: 'vars.z is not defined before this point (a plugin setup may define it)'
+---
+name: "the secrets a step adds after an aliased step sees the vars of the step"
+document: |
+  schemaVersion: scenario/v1
+  anchors:
+    s: &s
+      vars:
+        a: x
+  steps:
+    - *s
+    - <<: *s
+      secrets:
+        t: '{{vars.a}}'
+operation: diagnostics
+expect:
+  diagnosticCount: 0
+---
+name: "the secrets a step adds after an aliased step reports a var the step does not define"
+document: |
+  schemaVersion: scenario/v1
+  anchors:
+    s: &s
+      vars:
+        a: x
+  steps:
+    - *s
+    - <<: *s
+      secrets:
+        t: '{{vars.z}}'
+operation: diagnostics
+expect:
+  diagnosticCount: 1
+  diagnostics:
+    - message: 'vars.z is not defined before this point (a plugin setup may define it)'
+---
+name: "the bind a step adds after an aliased step sees the vars of the step"
+document: |
+  schemaVersion: scenario/v1
+  anchors:
+    s: &s
+      vars:
+        a: x
+  steps:
+    - *s
+    - <<: *s
+      bind:
+        vars:
+          b: '{{vars.a}}'
+operation: diagnostics
+expect:
+  diagnosticCount: 0
+---
+name: "the bind a step adds after an aliased step reports a var the step does not define"
+document: |
+  schemaVersion: scenario/v1
+  anchors:
+    s: &s
+      vars:
+        a: x
+  steps:
+    - *s
+    - <<: *s
+      bind:
+        vars:
+          b: '{{vars.z}}'
+operation: diagnostics
+expect:
+  diagnosticCount: 1
+  diagnostics:
+    - message: 'vars.z is not defined before this point (a plugin setup may define it)'

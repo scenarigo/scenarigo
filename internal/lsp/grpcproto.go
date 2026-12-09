@@ -1025,7 +1025,7 @@ func (s *Server) protoDiagnostics(doc *document) []Diagnostic {
 	if doc.Parsed == nil || doc.Parsed.File == nil || doc.Parsed.Text != doc.Text || strings.Contains(doc.Text, "#@") {
 		return nil
 	}
-	c := &protoChecker{text: doc.Text, lines: newLineIndex(doc.Text), checked: map[checkedNode]bool{}, budget: maxCheckedEntries, nameBudget: maxCheckedNameBytes, warned: map[warning]bool{}, templated: map[ast.MapKeyNode]bool{}, located: map[*ast.StringNode]located{}}
+	c := &protoChecker{text: doc.Text, lines: linesOf(doc.Text), checked: map[checkedNode]bool{}, budget: maxCheckedEntries, nameBudget: maxCheckedNameBytes, warned: map[warning]bool{}, templated: map[ast.MapKeyNode]bool{}, located: map[*ast.StringNode]located{}}
 	lookup := s.newProtoLookup()
 	for v, d := range yamlDocuments(doc.Parsed.File) {
 		c.view = v
