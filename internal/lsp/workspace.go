@@ -226,6 +226,9 @@ func (s *Server) handleDidChangeWatchedFiles(req *Request) {
 		path := filepath.Clean(uriToPath(change.URI))
 		info, err := os.Stat(path)
 		ext := filepath.Ext(path)
+		if ext == ".proto" {
+			s.forgetProtos()
+		}
 		if err != nil && !isGone(err) {
 			// The path cannot be looked at, such as under a directory without
 			// search permission: a YAML file there cannot be read for its
@@ -248,8 +251,7 @@ func (s *Server) handleDidChangeWatchedFiles(req *Request) {
 			// one: what lies under the path goes too.
 			s.reindexDirectory(path, err == nil)
 		case file:
-			// Other files that still exist do not matter; republishing below
-			// is all a proto file needs here.
+			// Other files that still exist do not matter.
 		default:
 			// A directory, created, moved or deleted with what it holds.
 			s.forgetPluginSymbols(path)
