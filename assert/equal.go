@@ -2,6 +2,8 @@ package assert
 
 import (
 	"encoding/json"
+	"math"
+	"math/big"
 	"reflect"
 	"sync"
 
@@ -84,11 +86,19 @@ func Equal(expected any, customEqs ...Equaler) Assertion {
 		}
 
 		if t := reflect.TypeOf(v); t != reflect.TypeOf(expected) {
-			// try type conversion
-			converted, err := convertToType(expected, t)
-			if err == nil {
-				if reflect.DeepEqual(v, converted) {
+			if t != nil && reflect.TypeOf(expected) != nil && isKindOfNumber(expected) && isKindOfNumber(v) {
+				// Compare without narrowing or rounding either value to the other's type.
+				x, y := numberAsBigFloat(expected), numberAsBigFloat(v)
+				if x != nil && y != nil && x.Cmp(y) == 0 {
 					return nil
+				}
+			} else {
+				// try type conversion
+				converted, err := convertToType(expected, t)
+				if err == nil {
+					if reflect.DeepEqual(v, converted) {
+						return nil
+					}
 				}
 			}
 			return errors.Errorf("expected %T (%+v) but got %T (%+v)", expected, expected, v, v)
@@ -97,6 +107,24 @@ func Equal(expected any, customEqs ...Equaler) Assertion {
 		}
 		return errors.Errorf("expected %+v but got %+v", expected, v)
 	})
+}
+
+// numberAsBigFloat represents a supported numeric value exactly. NaN has no representation.
+func numberAsBigFloat(v any) *big.Float {
+	rv := reflect.ValueOf(v)
+	switch rv.Kind() {
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		return new(big.Float).SetInt64(rv.Int())
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+		return new(big.Float).SetUint64(rv.Uint())
+	case reflect.Float32, reflect.Float64:
+		f := rv.Float()
+		if math.IsNaN(f) {
+			return nil
+		}
+		return new(big.Float).SetFloat64(f)
+	}
+	return nil
 }
 
 func isNil(i any) bool {

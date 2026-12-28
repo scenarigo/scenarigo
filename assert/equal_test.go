@@ -3,8 +3,11 @@ package assert
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"reflect"
 	"testing"
+
+	"github.com/goccy/go-yaml"
 
 	"github.com/scenarigo/scenarigo/errors"
 )
@@ -96,6 +99,86 @@ func TestEqual(t *testing.T) {
 				t.Errorf("expected error but no error")
 			}
 		})
+	}
+}
+
+func TestEqualMixedNumeric(t *testing.T) {
+	type signed int64
+	type unsigned uint64
+	type text string
+
+	tests := []struct {
+		name  string
+		a, b  any
+		equal bool
+	}{
+		{"zero", int(0), uint8(0), true},
+		{"positive", int8(42), uint64(42), true},
+		{"negative", int8(-1), int64(-1), true},
+		{"named integers", signed(42), unsigned(42), true},
+		{"int and exact float", int64(42), float64(42), true},
+		{"exact large float", int64(1 << 53), float64(1 << 53), true},
+		{"overflow to zero", int64(256), uint8(0), false},
+		{"far overflow to zero", int64(1 << 40), uint32(0), false},
+		{"negative and max unsigned", int64(-1), ^uint64(0), false},
+		{"fractional float", float64(1.5), int64(1), false},
+		{"different float precision", float64(0.1), float32(0.1), false},
+		{"integer beyond float precision", int64(1<<53 + 1), float64(1 << 53), false},
+		{"max unsigned and rounded float", ^uint64(0), float64(1 << 64), false},
+		{"same infinity", float32(math.Inf(1)), math.Inf(1), true},
+		{"opposite infinity", float32(math.Inf(1)), math.Inf(-1), false},
+		{"nan", float32(math.NaN()), math.NaN(), false},
+		{"different integers", int16(0), uint8(1), false},
+		{"number and bool", int(0), false, false},
+		{"different bools", false, true, false},
+		{"different strings", "", "x", false},
+		{"named string conversion", "x", text("x"), true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, pair := range []struct {
+				expected, got any
+			}{{tc.a, tc.b}, {tc.b, tc.a}} {
+				err := Equal(pair.expected).Assert(pair.got)
+				if (err == nil) != tc.equal {
+					t.Errorf("Equal(%T(%v)).Assert(%T(%v)) = %v; want equal %t", pair.expected, pair.expected, pair.got, pair.got, err, tc.equal)
+				}
+			}
+		})
+	}
+}
+
+func TestEqualMixedNumericJSONNumber(t *testing.T) {
+	tests := []struct {
+		expected any
+		got      json.Number
+		equal    bool
+	}{
+		{uint16(256), json.Number("256"), true},
+		{int32(256), json.Number("0"), false},
+		{float64(1.5), json.Number("1.5"), true},
+	}
+	for _, tc := range tests {
+		if err := Equal(tc.expected).Assert(tc.got); (err == nil) != tc.equal {
+			t.Errorf("Equal(%v).Assert(%q) = %v; want equal %t", tc.expected, tc.got, err, tc.equal)
+		}
+	}
+}
+
+func TestEqualMixedNumericBuild(t *testing.T) {
+	expected := yaml.MapSlice{
+		{Key: "count", Value: int64(256)},
+		{Key: "zero", Value: int(0)},
+	}
+	assertion, err := Build(t.Context(), expected)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := assertion.Assert(map[string]any{"count": uint16(256), "zero": uint8(0)}); err != nil {
+		t.Fatalf("equal fields: %v", err)
+	}
+	if err := assertion.Assert(map[string]any{"count": uint8(0), "zero": uint8(0)}); err == nil {
+		t.Fatal("expected unequal count to fail")
 	}
 }
 
